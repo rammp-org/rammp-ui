@@ -523,6 +523,7 @@ project, strips the allow-list, packages, then cleans up.
    Vulkan loader first on `LD_LIBRARY_PATH`, exports `XMODIFIERS=@im=none` (so
    GNOME's on-screen keyboard stays shut) and passes `-RCWebControlEnable` and
    `-norelativemousemode`.
+6. Adds `rammpui-x.sh` next to it, to run the app without the desktop (below).
 
 **On the device:**
 
@@ -570,6 +571,44 @@ project, strips the allow-list, packages, then cleans up.
 
 > **Note:** The copied plugins are only needed during the build. They must not
 > be committed — the engine's own copies are used for Win64 editor/runtime.
+
+**A session without the desktop (`rammpui-x.sh`):**
+
+Touch responds much better without GNOME, because touches reach the app directly, with no compositor, gestures or on-screen keyboard in between. Each package has `rammpui-x.sh` next to `RammpUI-Arm64.sh`. It starts a bare X server on its own virtual terminal with only RammpUI in it:
+- rotates the screen (right by default) and maps the touchscreen onto it;
+- turns off screen blanking and hides the cursor;
+- runs `RammpUI-Arm64.sh`.
+
+Quitting the app (Settings > Quit) ends the session.
+
+One-time setup on the Jetson:
+
+```
+# Boot to a text console instead of the desktop:
+sudo systemctl set-default multi-user.target
+# Let X start from an SSH session, not only from the local console:
+ls /usr/lib/xorg/Xorg.wrap || sudo apt install xserver-xorg-legacy
+printf 'allowed_users=anybody\nneeds_root_rights=yes\n' | sudo tee /etc/X11/Xwrapper.config
+sudo apt install xinit x11-xserver-utils xinput
+sudo reboot
+```
+
+Then, from a terminal or over SSH:
+
+```
+cd RammpUI-<version>-LinuxArm64
+tmux new -s rammpui ./rammpui-x.sh     # tmux keeps it running if SSH drops
+```
+
+- **Arguments** after the script go to RammpUI (for example `./rammpui-x.sh -fullscreen`).
+- **Settings,** as environment variables:
+  - `RAMMP_ROTATE`: `normal`, `left`, `right` (the default) or `inverted`; empty leaves the rotation as X starts it.
+  - `RAMMP_TOUCH`: part of the touchscreen's name in `DISPLAY=:0 xinput list`, if it isn't called "touch".
+  - `RAMMP_OUTPUT`: the display output, when there are several.
+  - `RAMMP_VT`: the virtual terminal X runs on (default 7).
+  - `RAMMP_PACKAGE`: another package folder.
+- **Stopping:** Settings > Quit, Ctrl-C in its terminal, or `pkill -f RammpUI`.
+- **The desktop again:** `sudo systemctl start gdm` for this boot, or `sudo systemctl set-default graphical.target` for good. The script refuses to start while the desktop's X server is running.
 
 ## License
 

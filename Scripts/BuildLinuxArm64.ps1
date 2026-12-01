@@ -13,7 +13,9 @@
       4. Cleans up the copied plugins regardless of build outcome.
       5. Has the package's launch script start the app the way the Jetson
          needs it (see Set-JetsonLaunchDefaults): a newer Vulkan loader, no
-         X input method, Web Remote Control on.
+         X input method, Web Remote Control on, no relative mouse mode.
+      6. Adds rammpui-x.sh next to it, to run the app without the desktop
+         (see Copy-BareXLauncher).
 
     The Remote Control presets aren't referenced by the map they bind to, so
     the cooker only includes them through DirectoriesToAlwaysCook in
@@ -280,6 +282,27 @@ if ($NoClean) {
     }
 }
 
+# -- Helper: the bare-X launcher for the Jetson -----------------------------
+# Scripts/rammpui-x.sh goes next to each launch script that got the Jetson
+# defaults: it runs RammpUI in an X session of its own, without GNOME, from a
+# terminal or SSH (README: Linux ARM64, a session without the desktop). Written
+# with LF line ends whatever the checkout has, since sh would read a CR as part
+# of each line; the zip keeps *.sh executable.
+function Copy-BareXLauncher([string]$PackageDir) {
+    $source = Join-Path $ProjectRoot "Scripts\rammpui-x.sh"
+    if (-not (Test-Path $source)) {
+        Write-Warning "No $source, so the package has no rammpui-x.sh."
+        return
+    }
+    $text = [IO.File]::ReadAllText($source) -replace "`r`n", "`n"
+    $launchers = @(Get-ChildItem -Path $PackageDir -Filter "*-Arm64.sh" -File -Recurse -Depth 1)
+    foreach ($launcher in $launchers) {
+        $target = Join-Path $launcher.DirectoryName "rammpui-x.sh"
+        [IO.File]::WriteAllText($target, $text, (New-Object System.Text.UTF8Encoding $false))
+        Write-Host "rammpui-x.sh (RammpUI without the desktop) added to $($launcher.DirectoryName)"
+    }
+}
+
 # -- Result ----------------------------------------------------------------
 Write-Host ""
 if ($buildExitCode -eq 0) {
@@ -288,6 +311,7 @@ if ($buildExitCode -eq 0) {
         Write-Host "Build SUCCEEDED, but its launch script lacks the Jetson defaults. Output: $ArchiveDir" -ForegroundColor Red
         exit 2
     }
+    Copy-BareXLauncher $ArchiveDir
     Write-Host "Build SUCCEEDED. Output: $ArchiveDir" -ForegroundColor Green
 } else {
     Write-Host "Build FAILED (exit code $buildExitCode)." -ForegroundColor Red
