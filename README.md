@@ -521,9 +521,18 @@ project, strips the allow-list, packages, then cleans up.
 4. Deletes the copied plugins (unless `-NoClean` is passed).
 5. Edits the package's launch script (`RammpUI-Arm64.sh`). It puts a newer
    Vulkan loader first on `LD_LIBRARY_PATH`, exports `XMODIFIERS=@im=none` (so
-   GNOME's on-screen keyboard stays shut) and passes `-RCWebControlEnable`.
+   GNOME's on-screen keyboard stays shut) and passes `-RCWebControlEnable` and
+   `-norelativemousemode`.
 
 **On the device:**
+
+- **Touch.** The launch script passes `-norelativemousemode`. With relative
+  mouse mode on, SDL3 grabs the window's touches on X11 and holds them back:
+  buttons need a long press and drags (the orbit camera) don't arrive at all.
+  RammsUI also sets `UE_NORELATIVEMOUSEMODE` when it finds a touchscreen, but
+  UE reads that only once, the first time it switches mouse mode, and on the
+  Jetson that wasn't enough. Starting the binary directly, without the script,
+  pass `-norelativemousemode` yourself.
 
 - **Vulkan loader.** UE 5.8 uses the system Vulkan loader only if it is newer
   than 1.3.204, and has no loader of its own for ARM64. Ubuntu 22.04 ships

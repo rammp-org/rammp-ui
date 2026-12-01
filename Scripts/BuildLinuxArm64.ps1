@@ -126,6 +126,14 @@ function Remove-PlatformAllowList([string]$UPluginPath) {
 #                               30020). RammpUIStartup also adds it when the
 #                               command line has neither it nor
 #                               -RCWebControlDisable, so this is belt and braces.
+#   -norelativemousemode        SDL3's relative mouse mode grabs the window's
+#                               touches on X11 and holds them back: taps then
+#                               need a long press and drags (the orbit camera)
+#                               don't arrive. RammsUI sets UE_NORELATIVEMOUSEMODE
+#                               at startup when it finds a touchscreen, but UE
+#                               reads that once, the first time it switches
+#                               mouse mode, and on the Jetson that wasn't
+#                               enough; the flag is read from the start.
 # Arguments given to the script still follow.
 # -archive puts the package in a platform folder under -archivedirectory
 # (<ArchiveDir>\LinuxArm64), so the launcher is looked for there as well as
@@ -152,8 +160,23 @@ function Set-JetsonLaunchDefaults([string]$PackageDir) {
     $done = 0
     foreach ($script in $scripts) {
         $text = [IO.File]::ReadAllText($script.FullName) -replace "`r`n", "`n"
+        $flags = '-RCWebControlEnable -norelativemousemode "$@"'
         if ($text.Contains("RAMMP_VULKAN_LOADER_DIR")) {
-            Write-Host "Launch defaults already in $($script.FullName)"
+            if ($text.Contains("-norelativemousemode")) {
+                Write-Host "Launch defaults already in $($script.FullName)"
+                $done++
+                continue
+            }
+            # Patched by an earlier version of this script, before -norelativemousemode: add it to
+            # the launch line, before the caller's arguments.
+            $old = '-RCWebControlEnable "$@"'
+            if (-not $text.Contains($old)) {
+                Write-Warning "Launch line without -RCWebControlEnable in $($script.FullName): -norelativemousemode not added."
+                continue
+            }
+            $text = $text.Replace($old, $flags)
+            [IO.File]::WriteAllText($script.FullName, $text, (New-Object System.Text.UTF8Encoding $false))
+            Write-Host "-norelativemousemode added to the launch line in $($script.FullName)"
             $done++
             continue
         }
@@ -164,6 +187,7 @@ function Set-JetsonLaunchDefaults([string]$PackageDir) {
             $comment = $text.LastIndexOf("# Added by Scripts/BuildLinuxArm64.ps1", $at)
             if ($comment -ge 0) { $at = $comment }
             $text = $text.Substring(0, $at) + $vulkan + "`n" + $text.Substring($at)
+            $text = $text.Replace('-RCWebControlEnable "$@"', $flags)
         } else {
             $match = [regex]::Match($text, $pattern)
             if (-not $match.Success) {
@@ -172,14 +196,15 @@ function Set-JetsonLaunchDefaults([string]$PackageDir) {
             $launch = @(
                 $vulkan
                 "# Added by Scripts/BuildLinuxArm64.ps1: no X input method, so GNOME's on-screen keyboard stays"
-                "# shut; Web Remote Control on (HTTP 30010, WebSocket 30020). Arguments given to this script follow."
+                "# shut; Web Remote Control on (HTTP 30010, WebSocket 30020); no relative mouse mode, which on X11"
+                "# grabs the touchscreen's touches and holds them back. Arguments given to this script follow."
                 $inputMethod
-                "$($match.Groups[1].Value) $($match.Groups[2].Value) -RCWebControlEnable " + '"$@"'
+                "$($match.Groups[1].Value) $($match.Groups[2].Value) " + $flags
             ) -join "`n"
             $text = $text.Substring(0, $match.Index) + $launch + $text.Substring($match.Index + $match.Length)
         }
         [IO.File]::WriteAllText($script.FullName, $text, (New-Object System.Text.UTF8Encoding $false))
-        Write-Host "Launch defaults (Vulkan loader, XMODIFIERS=@im=none, -RCWebControlEnable) added to $($script.FullName)"
+        Write-Host "Launch defaults (Vulkan loader, XMODIFIERS=@im=none, -RCWebControlEnable -norelativemousemode) added to $($script.FullName)"
         $done++
     }
     if ($done -eq 0) {
