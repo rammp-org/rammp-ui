@@ -1,0 +1,2 @@
+# Shell scripts run on the Jetson: sh reads a CR as part of each line.
+*.sh text eol=lf
