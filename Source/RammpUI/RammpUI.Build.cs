@@ -13,7 +13,7 @@ public class RammpUI : ModuleRules
 	
 		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput", "Json" });
 
-		PrivateDependencyModuleNames.AddRange(new string[] { "EngineSettings" });
+		PrivateDependencyModuleNames.AddRange(new string[] { "EngineSettings", "RammsUI" }); // RammsUI: IRammsCameraZoom (RammpCameraZoom)
 
 		// The build's version is the repository's own: `git describe --tags --always --long`, e.g.
 		// v0.2.3-52-g0856dde (the last tag, commits since it, and the commit). FRammpUIModule puts it in

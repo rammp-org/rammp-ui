@@ -86,6 +86,7 @@ flowchart TB
 | **BP_RAMMP_RemoteDisplay** | Implements `IRammsRobotController`. Registers with `URammsUISubsystem`, handles visualization/highlighting events, and emits state changes when the RCPS is updated by the Python ROS↔UE bridge. |
 | **BP_CollisionDetection** | Listens for `ObstacleHeightChanged`, `DropoffDepthChanged`, `VisualizationLayerToggle`, and `HighlightChanged` events. Configures a post process material that colors objects above the obstacle height or below the dropoff depth. |
 | **BP_MobileViews** | Implements `BPI_VirtualCameras`. Defines scene cameras (`BP_Zoomable_Camera` actors implementing `BPI_Zoomable`) and provides switching between them. |
+| **URammpCameraZoomComponent** (C++, `Source/RammpUI/RammpCameraZoom`) | Added at start to every camera with `BPI_Zoomable` (the orbit camera, `BP_Zoomable_Camera`) by `URammpCameraZoomSubsystem`. Forwards RammsUI's zoom controls (`IRammsCameraZoom`: the zoom button and double-tap-and-drag) to `BPI_Zoomable`, and keeps the orbit camera's zoom where the operator put it when the camera eases back after 16 s idle (its pan still eases back). |
 | **BP_CameraProjection** | Listens for `PlanarProjectionEnabled` and `EllipsoidalProjectionEnabled` custom UI events. Contains the meshes onto which 2D image decals are projected. |
 
 ### Robot ↔ UI Data Flow
