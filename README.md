@@ -517,7 +517,9 @@ project, strips the allow-list, packages, then cleans up.
 1. Copies `RemoteControl` (from `Engine/Plugins/VirtualProduction/`) and
    `WebSocketNetworking` (from `Engine/Plugins/Experimental/`) into `Plugins/`.
 2. Removes `PlatformAllowList` from every module entry in the copied `.uplugin`
-   files so that UBT compiles them for LinuxArm64.
+   files so that UBT compiles them for LinuxArm64, then applies the project's
+   patches to the copies (`Scripts/patches/<Plugin>/`, with `git apply`; see
+   [Scripts/patches/README.md](Scripts/patches/README.md)). Needs `git` on `PATH`.
 3. Runs `RunUAT BuildCookRun` targeting LinuxArm64.
 4. Deletes the copied plugins (unless `-NoClean` is passed).
 5. Edits the package's launch script (`RammpUI-Arm64.sh`). It puts a newer

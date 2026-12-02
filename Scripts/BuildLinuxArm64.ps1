@@ -9,6 +9,8 @@
 
       1. Copies both plugins from the engine into the project's Plugins folder.
       2. Strips PlatformAllowList from every module entry in their .uplugin files.
+         Then applies the project's patches to the copies: Scripts/patches/<Plugin>/
+         (see Install-PluginPatches and Scripts/patches/README.md).
       3. Runs UnrealAutomationTool (UAT) to package for LinuxArm64.
       4. Cleans up the copied plugins regardless of build outcome.
       5. Has the package's launch script start the app the way the Jetson
@@ -105,6 +107,51 @@ function Remove-PlatformAllowList([string]$UPluginPath) {
 
     if ($modified) {
         $json | ConvertTo-Json -Depth 10 | Set-Content $UPluginPath -Encoding UTF8
+    }
+}
+
+# -- Helper: the project's patches to a copied engine plugin ---------------
+# Scripts/patches/<Plugin>/*.patch, in name order, applied with git apply to
+# the copy in Plugins/<Plugin>; paths in a patch are relative to the plugin's
+# root. Whitespace is ignored when matching, so a patch made where the engine
+# source has LF line ends applies to an install with CRLF ones. A patch that is
+# already in (a copy kept by an earlier -NoClean run) is skipped. One that
+# applies neither way throws: the engine's plugin has changed under it, and the
+# patch has to be made again (Scripts/patches/README.md).
+function Install-PluginPatches([string]$PluginName) {
+    $patchDir = Join-Path $PSScriptRoot "patches\$PluginName"
+    if (-not (Test-Path $patchDir)) {
+        return
+    }
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+        throw "git is not on PATH; it applies the patches in $patchDir."
+    }
+    $gitArgs = @("-C", $ProjectRoot, "apply", "--ignore-whitespace", "--whitespace=nowarn", "-p1", "--directory=Plugins/$PluginName")
+    foreach ($patch in @(Get-ChildItem -Path $patchDir -Filter "*.patch" -File | Sort-Object Name)) {
+        $alreadyIn = $false
+        $applied = $false
+        # git writes its verdict to stderr. Under Windows PowerShell 5.1 with
+        # ErrorActionPreference Stop, a redirected stderr line from a native
+        # command is a terminating error, so the exit codes decide here.
+        $previous = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            & git @gitArgs --reverse --check $patch.FullName 2>$null
+            $alreadyIn = ($LASTEXITCODE -eq 0)
+            if (-not $alreadyIn) {
+                & git @gitArgs $patch.FullName
+                $applied = ($LASTEXITCODE -eq 0)
+            }
+        } finally {
+            $ErrorActionPreference = $previous
+        }
+        if ($alreadyIn) {
+            Write-Host "  $($patch.Name): already applied"
+        } elseif ($applied) {
+            Write-Host "  Applied $($patch.Name)"
+        } else {
+            throw "$($patch.FullName) does not apply to Plugins\$PluginName (the engine's $PluginName has changed under it)."
+        }
     }
 }
 
@@ -237,6 +284,23 @@ foreach ($plugin in $EnginePlugins) {
     foreach ($f in $upluginFiles) {
         Write-Host "Patching $($f.FullName)..."
         Remove-PlatformAllowList $f.FullName
+    }
+}
+
+# -- Step 2b: Apply the project's patches to the copies --------------------
+foreach ($plugin in $EnginePlugins) {
+    try {
+        Install-PluginPatches $plugin.Name
+    } catch {
+        Write-Host "Patching $($plugin.Name) FAILED: $_" -ForegroundColor Red
+        if (-not $NoClean) {
+            foreach ($dir in $copiedDirs) {
+                if (Test-Path $dir) {
+                    Remove-Item -Path $dir -Recurse -Force
+                }
+            }
+        }
+        exit 1
     }
 }
 

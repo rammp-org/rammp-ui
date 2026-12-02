@@ -1,0 +1,188 @@
+Remote Control property watchers: resolve the watched field at every check, check at least every
+frame, and log what they see (LogRemoteControl, Verbose).
+
+A packaged build learns of a change to an exposed property only from the preset's property watchers
+(RemoteControl.FramesBetweenPropertyWatch). In the LinuxArm64 package the watcher on RCPS's
+UIEventsJson caught the first change after launch and then no other, while the value kept changing
+(one "Broadcasting properties changed event" in the log; Map_UI loaded once, the receiver bound once).
+
+- FRCPropertyWatcher::GetWatchedPropertyResolvedData resolves against the object bound now at every
+  check. Stock code resolves once and, outside the editor, reads that memory from then on.
+- OnBeginFrame checks when the frame counter is at or past the interval (>=, floor 1), not only when
+  it equals interval - 1, so an interval of 1, or one lowered while the counter is past it, still checks.
+- With -LogCmds="LogRemoteControl Verbose": each watcher's creation, each change it sees, a change of
+  the memory it reads, and every 10 s its checks, changes and the hashes of the value last seen and
+  now; the WebSocket handler logs each change it is told of, and a preset it cannot find.
+
+Paths are relative to the plugin's root (Engine/Plugins/VirtualProduction/RemoteControl, UE 5.8).
+
+diff --git a/Source/RemoteControl/Private/RemoteControlPreset.cpp b/Source/RemoteControl/Private/RemoteControlPreset.cpp
+index da1690f..99b029e 100644
+--- a/Source/RemoteControl/Private/RemoteControlPreset.cpp
++++ b/Source/RemoteControl/Private/RemoteControlPreset.cpp
+@@ -52,6 +52,35 @@ URemoteControlPreset::FOnPostInitPropertiesRemoteControlPreset URemoteControlPre
+ static TAutoConsoleVariable<int32> CVarRemoteControlEnablePropertyWatchInEditor(TEXT("RemoteControl.EnablePropertyWatchInEditor"), 0, TEXT("Whether or not to manually compare certain properties to detect property changes while in editor."));
+ static TAutoConsoleVariable<int32> CVarRemoteControlFramesBetweenPropertyWatch(TEXT("RemoteControl.FramesBetweenPropertyWatch"), 5, TEXT("The number of frames between every property value comparison when manually watching for property changes."));
+ 
++// RAMMS patch (RammpUI Scripts/patches/RemoteControl, applied by the package scripts to their copy of this plugin).
++// A packaged build learns of a change to an exposed property only from these property watchers, and in RammpUI's
++// LinuxArm64 package the watcher on RCPS's UIEventsJson caught the first change and then no other. The patch resolves
++// the watched field against the object bound now at every check, instead of once, and checks at least every frame when
++// the interval is 1 or below. With LogRemoteControl at Verbose it logs each watcher's creation, each change it sees, a
++// change of the memory it reads, and every 10 s a summary with hashes of the value last seen and the value now.
++namespace RammsWatcherPatch
++{
++	struct FStats
++	{
++		int32 Checks = 0;
++		int32 Changes = 0;
++		int32 Unresolved = 0;
++		double WindowStart = 0.0;
++		const void* LastContainer = nullptr;
++	};
++
++	TMap<FGuid, FStats>& AllStats()
++	{
++		static TMap<FGuid, FStats> Stats;
++		return Stats;
++	}
++
++	uint32 HashValue(const FProperty* Field, const void* Value)
++	{
++		return Field && Value && Field->HasAllPropertyFlags(CPF_HasGetValueTypeHash) ? Field->GetValueTypeHash(Value) : 0;
++	}
++}
++
+ namespace
+ {
+ 	FGuid DefaultGroupId = FGuid(0x5DFBC958, 0xF3B311EA, 0x9A3F00EE, 0xFB2CA371);
+@@ -1459,6 +1488,7 @@ void URemoteControlPreset::CreatePropertyWatcher(const TSharedPtr<FRemoteControl
+ 			})};
+ 			
+ 			PropertyWatchers.Add(RCProperty->GetId(), MoveTemp(Watcher));
++			UE_LOG(LogRemoteControl, Verbose, TEXT("(%s) Watcher: watching '%s' for changes"), *GetName(), *RCProperty->GetLabel().ToString()); // RAMMS patch
+ 		}
+ 	}
+ }
+@@ -2744,7 +2774,8 @@ void URemoteControlPreset::OnBeginFrame()
+ 	TRACE_CPUPROFILER_EVENT_SCOPE(URemoteControlPreset::OnBeginFrame);
+ 	PropertyChangeWatchFrameCounter++;
+ 
+-	if (PropertyChangeWatchFrameCounter == CVarRemoteControlFramesBetweenPropertyWatch.GetValueOnGameThread() - 1)
++	// RAMMS patch: >= with a floor of 1, so an interval of 1 (or one lowered while the counter is past it) still checks.
++	if (PropertyChangeWatchFrameCounter >= FMath::Max(1, CVarRemoteControlFramesBetweenPropertyWatch.GetValueOnGameThread() - 1))
+ 	{
+ 		PropertyChangeWatchFrameCounter = 0;
+ 		for (TPair<FGuid, FRCPropertyWatcher>& Entry : PropertyWatchers)
+@@ -2787,8 +2818,25 @@ URemoteControlPreset::FRCPropertyWatcher::FRCPropertyWatcher(const TSharedPtr<FR
+ void URemoteControlPreset::FRCPropertyWatcher::CheckForChange()
+ {
+ 	TRACE_CPUPROFILER_EVENT_SCOPE(FRCPropertyWatcher::CheckForChange);
++	// RAMMS patch: counts checks and changes, and logs them at Verbose (see RammsWatcherPatch).
++	TSharedPtr<FRemoteControlProperty> WatchedRCProperty = WatchedProperty.Pin();
++	RammsWatcherPatch::FStats* Stats = WatchedRCProperty ? &RammsWatcherPatch::AllStats().FindOrAdd(WatchedRCProperty->GetId()) : nullptr;
++	const FString Label = WatchedRCProperty ? WatchedRCProperty->GetLabel().ToString() : FString();
++	uint32 CurrentHash = 0;
++	if (Stats)
++	{
++		++Stats->Checks;
++	}
++
+ 	if (TOptional<FRCFieldResolvedData> ResolvedData = GetWatchedPropertyResolvedData())
+ 	{
++		if (Stats && ResolvedData->ContainerAddress != Stats->LastContainer)
++		{
++			UE_LOG(LogRemoteControl, Verbose, TEXT("Watcher: '%s' reads %s at %p (was %p)"), *Label,
++				ResolvedData->Struct ? *ResolvedData->Struct->GetName() : TEXT("?"), ResolvedData->ContainerAddress, Stats->LastContainer);
++			Stats->LastContainer = ResolvedData->ContainerAddress;
++		}
++
+ 		if (!LastFrameValue.Num())
+ 		{
+ 			SetLastFrameValue(*ResolvedData);
+@@ -2796,13 +2844,40 @@ void URemoteControlPreset::FRCPropertyWatcher::CheckForChange()
+ 		else if (ensure(ResolvedData->Field && ResolvedData->ContainerAddress))
+ 		{
+ 			const void* NewValueAddress = ResolvedData->Field->ContainerPtrToValuePtr<void>(ResolvedData->ContainerAddress);
++			CurrentHash = RammsWatcherPatch::HashValue(ResolvedData->Field, NewValueAddress);
+ 			if (NewValueAddress && (ResolvedData->Field->GetSize() != LastFrameValue.Num() || !ResolvedData->Field->Identical(LastFrameValue.GetData(), NewValueAddress)))
+ 			{
+ 				SetLastFrameValue(*ResolvedData);
+ 				OnWatchedValueChanged.ExecuteIfBound();
++				if (Stats)
++				{
++					++Stats->Changes;
++					UE_LOG(LogRemoteControl, Verbose, TEXT("Watcher: '%s' changed"), *Label);
++				}
++			}
++		}
++
++		if (Stats)
++		{
++			const double Now = FPlatformTime::Seconds();
++			if (Stats->WindowStart == 0.0)
++			{
++				Stats->WindowStart = Now;
++			}
++			else if (Now - Stats->WindowStart >= 10.0)
++			{
++				UE_LOG(LogRemoteControl, Verbose, TEXT("Watcher: '%s' in %.0f s: %d checks, %d changes, %d unresolved; value hash last seen %08x, now %08x"),
++					*Label, Now - Stats->WindowStart, Stats->Checks, Stats->Changes, Stats->Unresolved,
++					RammsWatcherPatch::HashValue(ResolvedData->Field, LastFrameValue.Num() ? LastFrameValue.GetData() : nullptr), CurrentHash);
++				Stats->Checks = Stats->Changes = Stats->Unresolved = 0;
++				Stats->WindowStart = Now;
+ 			}
+ 		}
+ 	}
++	else if (Stats)
++	{
++		++Stats->Unresolved;
++	}
+ }
+ 
+ TOptional<FRCFieldResolvedData> URemoteControlPreset::FRCPropertyWatcher::GetWatchedPropertyResolvedData() const
+@@ -2811,17 +2886,10 @@ TOptional<FRCFieldResolvedData> URemoteControlPreset::FRCPropertyWatcher::GetWat
+ 	
+ 	if (TSharedPtr<FRemoteControlProperty> RCProperty = WatchedProperty.Pin())
+ 	{
+-		if (!RCProperty->FieldPathInfo.IsResolved())
+-		{
+-			// In theory all objects should have the same value if they have an exposed property.
+-			TArray<UObject*> Objects = RCProperty->GetBoundObjects();
+-			if (Objects.Num() != 0)
+-			{
+-				RCProperty->FieldPathInfo.Resolve(Objects[0]);
+-			}
+-		}
+-
+-		if (RCProperty->FieldPathInfo.IsResolved())
++		// RAMMS patch: resolve against the object bound now at every check. Stock code resolves once and reads that memory
++		// from then on, outside the editor; with no bound object it reports nothing rather than read the old address.
++		TArray<UObject*> Objects = RCProperty->GetBoundObjects();
++		if (Objects.Num() != 0 && RCProperty->FieldPathInfo.Resolve(Objects[0]) && RCProperty->FieldPathInfo.IsResolved())
+ 		{
+ 			ResolvedData = RCProperty->FieldPathInfo.GetResolvedData();
+ 		}
+diff --git a/Source/WebRemoteControl/Private/WebSocketMessageHandler.cpp b/Source/WebRemoteControl/Private/WebSocketMessageHandler.cpp
+index 2a5dafb..7d51892 100644
+--- a/Source/WebRemoteControl/Private/WebSocketMessageHandler.cpp
++++ b/Source/WebRemoteControl/Private/WebSocketMessageHandler.cpp
+@@ -1015,6 +1015,7 @@ void FWebSocketMessageHandler::ProcessChangedProperties()
+ 		URemoteControlPreset* Preset = IRemoteControlModule::Get().ResolvePreset(Entry.Key);
+ 		if (!Preset)
+ 		{
++			UE_LOG(LogRemoteControl, Verbose, TEXT("WebSocket: no preset with id %s; its changed fields are dropped"), *Entry.Key.ToString()); // RAMMS patch
+ 			continue;
+ 		}
+ 
+@@ -1135,6 +1136,10 @@ void FWebSocketMessageHandler::OnPresetExposedPropertiesModified(URemoteControlP
+ 
+ 	//Cache the property field that changed for end of frame notification
+ 	TMap<FGuid, TSet<FGuid>>& EventsForClient = PerFrameModifiedProperties.FindOrAdd(Owner->GetPresetId());
++	{
++		const TArray<FGuid>* Subscribed = PresetNotificationMap.Find(Owner->GetPresetId()); // RAMMS patch
++		UE_LOG(LogRemoteControl, Verbose, TEXT("(%s) WebSocket: %d exposed field(s) changed, %d client(s) subscribed"), *Owner->GetName(), ModifiedPropertyIds.Num(), Subscribed ? Subscribed->Num() : 0);
++	}
+ 	
+ 	if (TArray<FGuid>* SubscribedClients = PresetNotificationMap.Find(Owner->GetPresetId()))
+ 	{
