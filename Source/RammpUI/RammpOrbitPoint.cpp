@@ -1,0 +1,138 @@
+// RammpOrbitPoint.cpp
+
+#include "RammpOrbitPoint.h"
+
+#include "Components/SceneComponent.h"
+#include "EngineUtils.h"
+#include "Engine/World.h"
+#include "GameFramework/Actor.h"
+#include "RammsUserSettings.h"
+#include "UObject/UnrealType.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogRammpOrbit, Log, All);
+
+namespace RammpOrbitPoint
+{
+	// OrbitBlueprint's component it orbits around.
+	static const FName OrbitPointName(TEXT("OrbitPoint"));
+
+	/** The top of Actor's attachment chain: the wheelchair, for the orbit camera in BP_MobileViews. */
+	static const AActor* Chair(const AActor* Actor)
+	{
+		const AActor* Top = Actor;
+		while (const AActor* Parent = Top->GetAttachParentActor())
+		{
+			Top = Parent;
+		}
+		return Top;
+	}
+} // namespace RammpOrbitPoint
+
+using namespace RammpOrbitPoint;
+
+// ── URammpOrbitPointComponent ──────────────────────────
+
+URammpOrbitPointComponent::URammpOrbitPointComponent()
+{
+	PrimaryComponentTick.bCanEverTick = true;
+}
+
+bool URammpOrbitPointComponent::IsOrbitCamera(const AActor* Actor)
+{
+	const FObjectProperty* Property = Actor ? FindFProperty<FObjectProperty>(Actor->GetClass(), OrbitPointName) : nullptr;
+	return Property && Property->PropertyClass && Property->PropertyClass->IsChildOf(USceneComponent::StaticClass());
+}
+
+void URammpOrbitPointComponent::BeginPlay()
+{
+	Super::BeginPlay();
+	if (const USceneComponent* Root = GetOwner() ? GetOwner()->GetRootComponent() : nullptr)
+	{
+		BaseRelativeLocation = Root->GetRelativeLocation();
+	}
+}
+
+void URammpOrbitPointComponent::Place(float AheadCM) const
+{
+	USceneComponent* Root = GetOwner() ? GetOwner()->GetRootComponent() : nullptr;
+	if (!Root)
+	{
+		return;
+	}
+	// The chair's forward direction, level: the orbit point stays at its own height.
+	FVector Forward = Chair(GetOwner())->GetActorForwardVector();
+	Forward = FVector(Forward.X, Forward.Y, 0.0f).GetSafeNormal(UE_SMALL_NUMBER, Forward);
+	FVector Offset = Forward * AheadCM;
+	if (const USceneComponent* Parent = Root->GetAttachParent())
+	{
+		Offset = Parent->GetComponentTransform().InverseTransformVector(Offset);
+	}
+	const FVector Location = BaseRelativeLocation + Offset;
+	if (!Root->GetRelativeLocation().Equals(Location, 0.01))
+	{
+		Root->SetRelativeLocation(Location);
+	}
+}
+
+void URammpOrbitPointComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
+{
+	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+
+	const float Target = FMath::Max(0.0f, URammsUserSettings::Get()->OrbitPointAheadCM);
+	if (!bPlaced)
+	{
+		// The first frame: straight there, rather than gliding out from the chair at start.
+		CurrentAheadCM = Target;
+		bPlaced = true;
+		UE_LOG(LogRammpOrbit, Log, TEXT("Orbit point %.0f cm ahead of %s"), Target, *GetNameSafe(Chair(GetOwner())));
+	}
+	else if (!FMath::IsNearlyEqual(CurrentAheadCM, Target, 0.05f))
+	{
+		CurrentAheadCM = FMath::FInterpTo(CurrentAheadCM, Target, DeltaTime, EaseSpeed);
+		if (FMath::IsNearlyEqual(CurrentAheadCM, Target, 0.05f))
+		{
+			CurrentAheadCM = Target;
+		}
+	}
+	// Every frame, not only while easing: the chair may turn under a parent that doesn't.
+	Place(CurrentAheadCM);
+}
+
+// ── URammpOrbitPointSubsystem ──────────────────────────
+
+bool URammpOrbitPointSubsystem::ShouldCreateSubsystem(UObject* Outer) const
+{
+	const UWorld* World = Cast<UWorld>(Outer);
+	return World && (World->WorldType == EWorldType::Game || World->WorldType == EWorldType::PIE) && Super::ShouldCreateSubsystem(Outer);
+}
+
+void URammpOrbitPointSubsystem::OnWorldBeginPlay(UWorld& InWorld)
+{
+	Super::OnWorldBeginPlay(InWorld);
+	for (TActorIterator<AActor> It(&InWorld); It; ++It)
+	{
+		Adapt(*It);
+	}
+	SpawnedHandle = InWorld.AddOnActorSpawnedHandler(FOnActorSpawned::FDelegate::CreateUObject(this, &URammpOrbitPointSubsystem::Adapt));
+}
+
+void URammpOrbitPointSubsystem::Deinitialize()
+{
+	if (UWorld* World = GetWorld(); World && SpawnedHandle.IsValid())
+	{
+		World->RemoveOnActorSpawnedHandler(SpawnedHandle);
+	}
+	SpawnedHandle.Reset();
+	Super::Deinitialize();
+}
+
+void URammpOrbitPointSubsystem::Adapt(AActor* Actor)
+{
+	if (!URammpOrbitPointComponent::IsOrbitCamera(Actor) || Actor->FindComponentByClass<URammpOrbitPointComponent>())
+	{
+		return;
+	}
+	URammpOrbitPointComponent* Component = NewObject<URammpOrbitPointComponent>(Actor, TEXT("RammpOrbitPoint"));
+	Component->RegisterComponent();
+	UE_LOG(LogRammpOrbit, Log, TEXT("Orbit point setting connected to %s"), *Actor->GetName());
+}
