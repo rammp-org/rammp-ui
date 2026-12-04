@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RammpUI stream</title>
+<style>
+  :root { --bg: #0d1117; --bar: #161b22; --ink: #e6edf3; --muted: #8b949e; --accent: #2f81f7; --warn: #d29922; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink);
+    font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body { display: flex; flex-direction: column; }
+  header { display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: var(--bar); flex: none; }
+  #status { flex: 1; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #status.live { color: var(--ink); }
+  button { font: inherit; color: var(--ink); background: #21262d; border: 1px solid #30363d; border-radius: 6px;
+    padding: 6px 12px; cursor: pointer; }
+  button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); }
+  button:disabled { opacity: .45; cursor: default; }
+  main { flex: 1; position: relative; min-height: 0; }
+  video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+  main.control video { touch-action: none; cursor: crosshair; outline: 2px solid var(--accent); outline-offset: -2px; }
+  #note { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); color: var(--muted);
+    text-align: center; padding: 16px; pointer-events: none; }
+</style>
+</head>
+<body>
+<header>
+  <span id="status">Connecting…</span>
+  <button id="control" aria-pressed="false" disabled title="Let your taps and drags drive the UI">Control</button>
+  <button id="full" title="Full screen">⛶</button>
+</header>
+<main id="stage">
+  <video id="video" autoplay playsinline muted></video>
+  <div id="note">Connecting to RammpUI…</div>
+</main>
+<script>
+"use strict";
+const video = document.getElementById("video"), stage = document.getElementById("stage");
+const statusEl = document.getElementById("status"), note = document.getElementById("note");
+const controlBtn = document.getElementById("control");
+const key = new URLSearchParams(location.search).get("key");
+let ws, pc, channel, controlling = false, controlAllowed = false, viewers = 1, retry = 0, controlNote = "", lastError = "";
+
+function setStatus(text, live) { statusEl.textContent = text; statusEl.classList.toggle("live", !!live); }
+function showNote(text) { note.textContent = text || ""; note.style.display = text ? "" : "none"; }
+function describe() {
+  const others = viewers - 1;
+  const what = controlling ? " — you have control" : controlNote ? ` — ${controlNote}` : "";
+  setStatus("Live" + what + (others > 0 ? ` · ${others} other viewer${others > 1 ? "s" : ""}` : ""), true);
+}
+function setControl(active) {
+  controlling = active;
+  if (!active) { down = false; pendingMove = null; }  // the streamer has let go of the button
+  controlBtn.setAttribute("aria-pressed", String(active));
+  stage.classList.toggle("control", active);
+  if (pc && pc.connectionState === "connected") describe();
+}
+
+// Signalling, sent only while the socket is open: during a reconnect there is nobody to tell.
+function signal(msg) { if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg)); }
+
+function connect() {
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  ws = new WebSocket(`${proto}//${location.host}/ws${key ? "?key=" + encodeURIComponent(key) : ""}`);
+  ws.onmessage = async (e) => {
+    const msg = JSON.parse(e.data);
+    if (msg.type === "hello") {
+      controlAllowed = msg.control_allowed;
+      controlBtn.disabled = !controlAllowed;
+      controlBtn.title = controlAllowed ? "Let your taps and drags drive the UI" : "This stream is view only";
+    } else if (msg.type === "offer") {
+      await answer(msg.sdp);
+    } else if (msg.type === "ice" && pc) {
+      try { await pc.addIceCandidate({ candidate: msg.candidate, sdpMLineIndex: msg.sdpMLineIndex }); } catch (err) {}
+    } else if (msg.type === "control") {
+      // Why control went away (another viewer took it, or the streamer is view only) stays in the
+      // status line until this viewer takes control again.
+      controlNote = msg.active ? "" : (msg.reason || "");
+      setControl(msg.active);
+      if (!(pc && pc.connectionState === "connected")) setStatus(controlNote ? `Control off: ${controlNote}` : statusEl.textContent);
+    } else if (msg.type === "viewers") {
+      viewers = msg.count;
+      if (pc && pc.connectionState === "connected") describe();
+    } else if (msg.type === "error") {
+      lastError = msg.message;  // the server closes the socket next: keep saying why
+      setStatus(msg.message);
+      showNote(msg.message);
+    }
+  };
+  ws.onclose = () => {
+    setControl(false);
+    controlBtn.disabled = true;  // until the next hello
+    if (pc) { pc.close(); pc = null; }
+    const why = lastError ? `${lastError} — retrying…` : "Disconnected — reconnecting…";
+    lastError = "";
+    setStatus(why);
+    showNote(why);
+    setTimeout(connect, Math.min(5000, 500 * 2 ** retry++));
+  };
+}
+
+async function answer(sdp) {
+  if (pc) pc.close();
+  pc = new RTCPeerConnection({ bundlePolicy: "max-bundle" });
+  pc.ontrack = (e) => { video.srcObject = e.streams[0] || new MediaStream([e.track]); };
+  pc.ondatachannel = (e) => { channel = e.channel; };
+  pc.onicecandidate = (e) => {
+    if (e.candidate) signal({ type: "ice", candidate: e.candidate.candidate, sdpMLineIndex: e.candidate.sdpMLineIndex });
+  };
+  pc.onconnectionstatechange = () => {
+    if (pc.connectionState === "connected") { retry = 0; showNote(""); describe(); }
+    else if (pc.connectionState === "failed") {
+      // Kept on screen while it reconnects. The usual causes: not on the robot's network, or a
+      // browser that blocks WebRTC's direct UDP (Vivaldi's and Brave's privacy settings can).
+      lastError = "The video could not connect. Check this device is on the robot's network, and that the browser allows WebRTC (Vivaldi and Brave can block it)";
+      setStatus(lastError); showNote(lastError);
+      // Closing the socket lets the server let go of any control at once, and reconnects.
+      if (ws) ws.close();
+    }
+  };
+  await pc.setRemoteDescription({ type: "offer", sdp });
+  const ans = await pc.createAnswer();
+  await pc.setLocalDescription(ans);
+  signal({ type: "answer", sdp: pc.localDescription.sdp });
+}
+
+controlBtn.onclick = () => signal({ type: "control", want: !controlling });
+document.getElementById("full").onclick = () => {
+  if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen?.();
+};
+
+// Pointer -> 0..1 of the picture itself (object-fit: contain letterboxes it inside the element).
+function toPicture(e) {
+  const r = video.getBoundingClientRect(), vw = video.videoWidth, vh = video.videoHeight;
+  if (!vw || !vh) return null;
+  const s = Math.min(r.width / vw, r.height / vh), w = vw * s, h = vh * s;
+  const x = (e.clientX - r.left - (r.width - w) / 2) / w, y = (e.clientY - r.top - (r.height - h) / 2) / h;
+  return { x, y, inside: x >= 0 && x <= 1 && y >= 0 && y <= 1 };
+}
+let down = false, pendingMove = null;
+function send(t, p) {
+  if (channel && channel.readyState === "open") channel.send(JSON.stringify({ t, x: +p.x.toFixed(5), y: +p.y.toFixed(5) }));
+}
+video.addEventListener("pointerdown", (e) => {
+  if (!controlling || down || !e.isPrimary) return;
+  const p = toPicture(e);
+  if (!p || !p.inside) return;
+  down = true; video.setPointerCapture(e.pointerId); e.preventDefault(); send("d", p);
+});
+video.addEventListener("pointermove", (e) => {
+  if (!controlling || !down || !e.isPrimary) return;
+  const p = toPicture(e); if (!p) return;
+  if (!pendingMove) requestAnimationFrame(() => { if (pendingMove) send("m", pendingMove); pendingMove = null; });
+  pendingMove = p; e.preventDefault();
+});
+const up = (e) => {
+  if (!down || !e.isPrimary) return;
+  down = false; pendingMove = null;
+  const p = toPicture(e) || { x: 0, y: 0 }; send("u", p); e.preventDefault();
+};
+video.addEventListener("pointerup", up);
+video.addEventListener("pointercancel", up);
+// Capture can go without a pointerup (the browser or the OS takes the pointer away): let go then
+// too, rather than leave the button held on the robot.
+video.addEventListener("lostpointercapture", up);
+video.addEventListener("contextmenu", (e) => controlling && e.preventDefault());
+
+connect();
+</script>
+</body>
+</html>

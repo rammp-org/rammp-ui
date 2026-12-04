@@ -24,6 +24,9 @@
 #                  connected one in `xrandr`)
 #   RAMMP_TOUCH    part of the touchscreen's name in `xinput list` (default: touch)
 #   RAMMP_VT       the virtual terminal X runs on (default: 7)
+#   RAMMP_STREAM   set (RAMMP_STREAM=1) to also run rammpui-stream.sh in the session: the UI streamed
+#                  to browsers on the same network, http://<jetson>:8080/ (README: Linux ARM64,
+#                  streaming the UI to other devices); RAMMP_STREAM_ARGS passes it options
 
 if [ "$1" = "--session" ]; then
     # Inside the X session that xinit started.
@@ -41,6 +44,15 @@ if [ "$1" = "--session" ]; then
     fi
     # No screen saver or display power-off: nothing else here would wake the screen.
     xset s off s noblank -dpms 2>/dev/null
+    # The UI streamer, if asked for; it ends with the X server.
+    if [ -n "$RAMMP_STREAM" ]; then
+        if [ -x "$RAMMP_PACKAGE/rammpui-stream.sh" ]; then
+            # shellcheck disable=SC2086
+            "$RAMMP_PACKAGE/rammpui-stream.sh" $RAMMP_STREAM_ARGS &
+        else
+            echo "rammpui-x: RAMMP_STREAM is set but $RAMMP_PACKAGE has no rammpui-stream.sh" >&2
+        fi
+    fi
     exec "$RAMMP_PACKAGE/RammpUI-Arm64.sh" "$@"
 fi
 
@@ -58,7 +70,7 @@ if [ ! -x "$RAMMP_PACKAGE/RammpUI-Arm64.sh" ]; then
     exit 1
 fi
 RAMMP_PACKAGE=$(cd "$RAMMP_PACKAGE" && pwd)
-export RAMMP_PACKAGE RAMMP_ROTATE RAMMP_OUTPUT RAMMP_TOUCH
+export RAMMP_PACKAGE RAMMP_ROTATE RAMMP_OUTPUT RAMMP_TOUCH RAMMP_STREAM RAMMP_STREAM_ARGS
 
 if pgrep -x Xorg >/dev/null; then
     echo "rammpui-x: an X server is already running (the desktop?). Stop it first: sudo systemctl stop gdm" >&2

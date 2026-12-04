@@ -320,6 +320,7 @@ camera, depth, or sensor channels without excess bandwidth.
 | UE Remote Control HTTP | 30010 | REST API |
 | UE Remote Control WebSocket | 30020 | WebSocket |
 | RMSS Binary Streaming | 30030 | Custom TCP |
+| UI stream viewer page and signalling (`rammpui-stream.sh`, Jetson) | 8080 | HTTP / WebSocket, then WebRTC over UDP |
 
 ## Getting Started
 
@@ -611,6 +612,41 @@ tmux new -s rammpui ./rammpui-x.sh     # tmux keeps it running if SSH drops
   - `RAMMP_PACKAGE`: another package folder.
 - **Stopping:** Settings > Quit, Ctrl-C in its terminal, or `pkill -f RammpUI`.
 - **The desktop again:** `sudo systemctl start gdm` for this boot, or `sudo systemctl set-default graphical.target` for good. The script refuses to start while the desktop's X server is running.
+- **Streaming the UI as well:** `RAMMP_STREAM=1 ./rammpui-x.sh` also starts `rammpui-stream.sh` in the session (below); `RAMMP_STREAM_ARGS` passes it options.
+
+**Streaming the UI to other devices (`rammpui-stream.sh`):**
+
+UE's Pixel Streaming does not build for Linux arm64. Pixel Streaming 2's WebRTC library (EpicRtc) ships no aarch64 build and its source isn't public, and neither plugin has a Jetson encoder. So on the Jetson the UI is streamed from outside the engine. Each package has `rammpui-stream.sh` (and `UIStream/`) next to `RammpUI-Arm64.sh`:
+
+- **What it does.** It captures the X display RammpUI runs on (`ximagesrc`) and encodes it with the Jetson's hardware H.264 encoder (`nvv4l2h264enc`, through the VIC and NVENC rather than the CPU). Each viewer gets the stream over its own WebRTC connection (`webrtcbin`), all sharing one capture and one encode.
+- **Viewing.** Open `http://<jetson>:8080/` in a browser on a phone, tablet or laptop on the same network. The picture fits the window. ⛶ goes full screen.
+- **Control (optional).** **Control** in the page lets that viewer's taps and drags drive the UI, replayed on the X display as a mouse. One viewer has control at a time: taking it takes it from whoever had it, and they're told. `--no-control` makes the stream view-only. Multi-touch gestures (pinch) aren't sent; a tap is a click, a drag a drag.
+- **Load.** The capture and encoder run only while someone watches, and stop 5 s after the last viewer leaves.
+
+One-time setup on the Jetson (the encoder comes with JetPack):
+
+```
+sudo apt install python3-gi gir1.2-gst-plugins-bad-1.0 gstreamer1.0-plugins-good \
+     gstreamer1.0-plugins-bad gstreamer1.0-nice gstreamer1.0-x
+```
+
+Then, with RammpUI running (on the desktop, or in the bare X session):
+
+```
+./rammpui-stream.sh                    # or: RAMMP_STREAM=1 ./rammpui-x.sh
+```
+
+- **Options** (`./rammpui-stream.sh --help`):
+  - `--port` (8080);
+  - `--fps` (30);
+  - `--bitrate` in kbit/s (6000);
+  - `--scale`, to stream smaller (e.g. 0.5);
+  - `--no-control`;
+  - `--key <k>`, so viewers must open `http://<jetson>:8080/?key=<k>`;
+  - `--max-viewers` (4);
+  - `--display` (default `$DISPLAY`, else `:0`).
+- **Network.** Viewers must be on the robot's network: no STUN or TURN is set up, and the WebRTC media goes over UDP between the two. A browser's ordinary `http://` page is enough, since receiving WebRTC doesn't need HTTPS. The browser must allow WebRTC's direct UDP: Vivaldi and Brave can block it in their privacy settings (the page then says the video could not connect), so use Chrome, Edge, Safari or Firefox, or allow WebRTC for the page.
+- **Off the Jetson,** it falls back to software H.264 (`x264enc`, then `openh264enc`). `Scripts/UIStream/test/run.sh` tests the whole thing without a Jetson: it runs a stand-in app on Xvfb, with headless Chromium viewers checking the picture, control, handover and stop/start.
 
 ## License
 
