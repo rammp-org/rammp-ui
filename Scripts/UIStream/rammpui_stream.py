@@ -1,0 +1,640 @@
+#!/usr/bin/env python3
+"""Stream RammpUI's screen to browsers on the same network, over WebRTC, with optional touch control.
+
+UE's Pixel Streaming does not build for Linux arm64 (Pixel Streaming 2's WebRTC library, EpicRtc,
+ships no aarch64 build), so on the Jetson the UI is streamed from outside the engine instead:
+
+    X display (ximagesrc) -> H.264 (the Jetson's hardware encoder, nvv4l2h264enc; x264 / OpenH264
+    elsewhere) -> RTP -> tee -> one webrtcbin per viewer
+
+One capture and one encode serve every viewer; each viewer gets its own WebRTC connection. The
+pipeline runs only while someone is watching. The viewer page and the signalling (offer / answer /
+ICE over a WebSocket) are served by this script on one port, with nothing but the standard library
+and GStreamer's Python bindings.
+
+Control is optional, and per viewer: a viewer switches it on in the page, if the server allows it
+(--control, the default; --no-control for view only), and becomes the one controller -- taking over
+from whoever had it, who is told. The controller's pointer (touch or mouse) goes back over a WebRTC
+data channel and is replayed on the X display with XTest, as a mouse: a tap is a click, a drag a
+drag. Nobody else's input is applied.
+
+Run on the Jetson next to RammpUI with rammpui-stream.sh (it sets DISPLAY / XAUTHORITY; the rammp-ui
+README has the setup: Linux ARM64, streaming the UI to other devices), then open
+http://<jetson>:8080/ on a phone, tablet or laptop on the same network.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import base64
+import ctypes
+import ctypes.util
+import hashlib
+import json
+import logging
+import os
+import secrets
+import signal
+import struct
+import sys
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+import gi
+
+gi.require_version("Gst", "1.0")
+gi.require_version("GstSdp", "1.0")
+gi.require_version("GstWebRTC", "1.0")
+gi.require_version("GstVideo", "1.0")
+from gi.repository import GLib, Gst, GstSdp, GstVideo, GstWebRTC  # noqa: E402
+
+log = logging.getLogger("rammpui-stream")
+
+WWW = Path(__file__).resolve().parent / "www"
+WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+
+# ── X display: its size, and input through XTest ─────────────────────────────
+
+class XDisplay:
+    """The X display being streamed: its size, and pointer input replayed with XTest.
+
+    Only ever used from the asyncio thread (data-channel messages are handed over to it), so the
+    one Xlib connection needs no locking."""
+
+    def __init__(self, name: str):
+        self.name = name
+        self._x11 = ctypes.CDLL(ctypes.util.find_library("X11") or "libX11.so.6")
+        self._x11.XOpenDisplay.restype = ctypes.c_void_p
+        self._x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        for fn in ("XDefaultScreen", "XFlush", "XCloseDisplay"):
+            getattr(self._x11, fn).argtypes = [ctypes.c_void_p]
+        for fn in ("XDisplayWidth", "XDisplayHeight"):
+            getattr(self._x11, fn).argtypes = [ctypes.c_void_p, ctypes.c_int]
+        self._dpy = self._x11.XOpenDisplay(name.encode())
+        if not self._dpy:
+            raise RuntimeError(f"cannot open X display {name!r} (is DISPLAY / XAUTHORITY right?)")
+        screen = self._x11.XDefaultScreen(self._dpy)
+        self.width = self._x11.XDisplayWidth(self._dpy, screen)
+        self.height = self._x11.XDisplayHeight(self._dpy, screen)
+        self._xtst = None
+        path = ctypes.util.find_library("Xtst") or "libXtst.so.6"
+        try:
+            self._xtst = ctypes.CDLL(path)
+            self._xtst.XTestFakeMotionEvent.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_ulong]
+            self._xtst.XTestFakeButtonEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+        except OSError:
+            log.warning("libXtst not found: remote control is unavailable")
+        self.button_down = False
+
+    @property
+    def can_inject(self) -> bool:
+        return self._xtst is not None
+
+    def pointer(self, kind: str, x: float, y: float, region: tuple[int, int, int, int]):
+        """kind 'd' (down), 'm' (move) or 'u' (up); x, y in 0..1 of the streamed region."""
+        if not self._xtst:
+            return
+        rx, ry, rw, rh = region
+        px = rx + int(round(min(max(x, 0.0), 1.0) * (rw - 1)))
+        py = ry + int(round(min(max(y, 0.0), 1.0) * (rh - 1)))
+        self._xtst.XTestFakeMotionEvent(self._dpy, -1, px, py, 0)
+        if kind == "d" and not self.button_down:
+            self._xtst.XTestFakeButtonEvent(self._dpy, 1, 1, 0)
+            self.button_down = True
+        elif kind == "u" and self.button_down:
+            self._xtst.XTestFakeButtonEvent(self._dpy, 1, 0, 0)
+            self.button_down = False
+        self._x11.XFlush(self._dpy)
+
+    def release(self):
+        """Let go of a held button (a controller that left, or lost control, mid-drag)."""
+        if self._xtst and self.button_down:
+            self._xtst.XTestFakeButtonEvent(self._dpy, 1, 0, 0)
+            self._x11.XFlush(self._dpy)
+            self.button_down = False
+
+
+# ── the GStreamer side ───────────────────────────────────────────────────────
+
+ENCODERS = ("nvv4l2h264enc", "x264enc", "openh264enc")
+
+
+def pick_encoder(wanted: str) -> str:
+    if wanted != "auto":
+        if not Gst.ElementFactory.find(wanted):
+            raise RuntimeError(f"encoder {wanted} is not installed")
+        return wanted
+    for name in ENCODERS:
+        if Gst.ElementFactory.find(name):
+            return name
+    raise RuntimeError("no H.264 encoder: install nvidia-l4t-gstreamer (Jetson), "
+                       "gstreamer1.0-plugins-ugly (x264) or gstreamer1.0-plugins-bad (openh264)")
+
+
+def encode_chain(encoder: str, width: int, height: int, fps: int, kbps: int) -> str:
+    """Raw frames from ximagesrc (BGRx) -> constrained-baseline H.264 byte-stream, a keyframe every
+    2 s (and on request, when a viewer joins). Baseline: every browser decodes it."""
+    gop = max(1, 2 * fps)
+    if encoder == "nvv4l2h264enc":
+        # nvvidconv: system-memory BGRx into NVMM NV12 (and the scale) on the VIC, not the CPU.
+        return (f"nvvidconv ! video/x-raw(memory:NVMM),format=NV12,width={width},height={height} ! "
+                f"nvv4l2h264enc name=enc bitrate={kbps * 1000} control-rate=1 profile=0 "
+                f"iframeinterval={gop} idrinterval={gop} insert-sps-pps=true maxperf-enable=true "
+                f"preset-level=1 ! video/x-h264,stream-format=byte-stream")
+    raw = f"videoconvert ! videoscale ! video/x-raw,format=I420,width={width},height={height}"
+    if encoder == "x264enc":
+        return (f"{raw} ! "
+                f"x264enc name=enc tune=zerolatency speed-preset=ultrafast bitrate={kbps} "
+                f"key-int-max={gop} ! video/x-h264,profile=constrained-baseline,stream-format=byte-stream")
+    return (f"{raw} ! "
+            f"openh264enc name=enc bitrate={kbps * 1000} gop-size={gop} complexity=low ! "
+            f"video/x-h264,stream-format=byte-stream")
+
+
+@dataclass
+class Viewer:
+    id: str
+    send: callable                      # send(dict) to this viewer's WebSocket, from any thread
+    queue: Gst.Element | None = None
+    webrtc: Gst.Element | None = None
+    tee_pad: Gst.Pad | None = None
+    channel: object = None
+    controlling: bool = False
+    connected: bool = False
+    joined: float = field(default_factory=time.monotonic)
+
+
+class Streamer:
+    """One capture + encode shared by every viewer; a webrtcbin per viewer, added and removed while
+    the pipeline plays. GStreamer runs on its own GLib main loop thread; everything that touches the
+    pipeline's structure is done there (GLib.idle_add)."""
+
+    def __init__(self, args, xdisplay: XDisplay, loop: asyncio.AbstractEventLoop):
+        self.args = args
+        self.x = xdisplay
+        self.loop = loop
+        self.encoder = pick_encoder(args.encoder)
+        self.region = (0, 0, xdisplay.width, xdisplay.height)
+        if args.region:
+            self.region = tuple(int(v) for v in args.region.split(","))
+        rw, rh = self.region[2], self.region[3]
+        self.out_w = max(2, int(round(rw * args.scale / 2)) * 2)
+        self.out_h = max(2, int(round(rh * args.scale / 2)) * 2)
+        self.pipeline: Gst.Pipeline | None = None
+        self.tee: Gst.Element | None = None
+        self.enc: Gst.Element | None = None
+        self.viewers: dict[str, Viewer] = {}
+        self.glib = GLib.MainLoop()
+        threading.Thread(target=self.glib.run, name="glib", daemon=True).start()
+        self._stop_timer = None
+
+    # -- pipeline life ------------------------------------------------------
+
+    def _build(self):
+        a = self.args
+        x, y, w, h = self.region
+        src = (f"ximagesrc display-name={self.x.name} use-damage=false show-pointer={str(a.show_pointer).lower()} "
+               f"startx={x} starty={y} endx={x + w - 1} endy={y + h - 1}")
+        desc = (f"{src} ! video/x-raw,framerate={a.fps}/1 ! "
+                # Newest frame only: if the encoder falls behind, a frame is dropped, not queued.
+                f"queue leaky=downstream max-size-buffers=1 max-size-bytes=0 max-size-time=0 ! "
+                f"{encode_chain(self.encoder, self.out_w, self.out_h, a.fps, a.bitrate)} ! "
+                f"h264parse config-interval=-1 ! "
+                f"rtph264pay config-interval=-1 pt=96 mtu=1200 ! "
+                f"application/x-rtp,media=video,encoding-name=H264,payload=96,clock-rate=90000 ! "
+                f"tee name=t allow-not-linked=true")
+        log.info("pipeline: %s", desc)
+        self.pipeline = Gst.parse_launch(desc)
+        self.tee = self.pipeline.get_by_name("t")
+        self.enc = self.pipeline.get_by_name("enc")
+        bus = self.pipeline.get_bus()
+        bus.add_signal_watch()
+        bus.connect("message::error", self._on_error)
+        bus.connect("message::warning", lambda _b, m: log.warning("gstreamer: %s", m.parse_warning()[0].message))
+        self.pipeline.set_state(Gst.State.PLAYING)
+        log.info("streaming %dx%d of %s (from %dx%d at %d,%d), %d fps, %d kbit/s, %s",
+                 self.out_w, self.out_h, self.x.name, w, h, x, y, a.fps, a.bitrate, self.encoder)
+
+    def _on_error(self, _bus, msg):
+        err, dbg = msg.parse_error()
+        log.error("gstreamer error: %s (%s)", err.message, dbg)
+        # Drop everyone; the next viewer starts a fresh pipeline.
+        for v in list(self.viewers.values()):
+            v.send({"type": "error", "message": f"stream failed: {err.message}"})
+        GLib.idle_add(self._teardown)
+
+    def _teardown(self):
+        if self.pipeline:
+            self.pipeline.set_state(Gst.State.NULL)
+            self.pipeline = self.tee = self.enc = None
+        for v in self.viewers.values():
+            v.queue = v.webrtc = v.tee_pad = v.channel = None
+            v.connected = False
+        log.info("pipeline stopped")
+        return False
+
+    def _maybe_stop(self):
+        self._stop_timer = None
+        if not self.viewers and self.pipeline:
+            self._teardown()
+        return False
+
+    def force_keyframe(self):
+        if self.enc:
+            self.enc.get_static_pad("src").send_event(
+                GstVideo.video_event_new_upstream_force_key_unit(Gst.CLOCK_TIME_NONE, True, 0))
+        return False
+
+    # -- viewers --------------------------------------------------------------
+
+    def add_viewer(self, viewer: Viewer):
+        self.viewers[viewer.id] = viewer
+        GLib.idle_add(self._add_viewer, viewer)
+
+    def _add_viewer(self, v: Viewer):
+        if self._stop_timer:
+            GLib.source_remove(self._stop_timer)
+            self._stop_timer = None
+        if not self.pipeline:
+            try:
+                self._build()
+            except GLib.Error as exc:
+                log.error("cannot build the pipeline: %s", exc)
+                v.send({"type": "error", "message": f"cannot start the stream: {exc}"})
+                return False
+        v.queue = Gst.ElementFactory.make("queue")
+        v.webrtc = Gst.ElementFactory.make("webrtcbin")
+        v.webrtc.set_property("bundle-policy", GstWebRTC.WebRTCBundlePolicy.MAX_BUNDLE)
+        if self.args.stun:
+            v.webrtc.set_property("stun-server", self.args.stun)
+        self.pipeline.add(v.queue)
+        self.pipeline.add(v.webrtc)
+        v.queue.link(v.webrtc)
+        v.tee_pad = self.tee.request_pad_simple("src_%u") if hasattr(self.tee, "request_pad_simple") \
+            else self.tee.get_request_pad("src_%u")
+        v.tee_pad.link(v.queue.get_static_pad("sink"))
+        v.webrtc.connect("on-ice-candidate", lambda _w, mline, cand: v.send(
+            {"type": "ice", "candidate": cand, "sdpMLineIndex": mline}))
+        v.webrtc.connect("notify::connection-state", self._on_connection_state, v)
+        v.queue.sync_state_with_parent()
+        v.webrtc.sync_state_with_parent()
+        trans = v.webrtc.emit("get-transceiver", 0)
+        if trans:
+            trans.set_property("direction", GstWebRTC.WebRTCRTPTransceiverDirection.SENDONLY)
+        # The input channel, created before the offer so the offer carries it.
+        v.channel = v.webrtc.emit("create-data-channel", "input", None)
+        if v.channel:
+            v.channel.connect("on-message-string", lambda _c, text: self.loop.call_soon_threadsafe(
+                self.on_input, v.id, text))
+        promise = Gst.Promise.new_with_change_func(self._on_offer, v)
+        v.webrtc.emit("create-offer", None, promise)
+        return False
+
+    def _on_offer(self, promise, v: Viewer):
+        promise.wait()
+        reply = promise.get_reply()
+        offer = reply.get_value("offer") if reply else None
+        if offer is None or v.webrtc is None:
+            v.send({"type": "error", "message": "could not create an offer"})
+            return
+        v.webrtc.emit("set-local-description", offer, Gst.Promise.new())
+        v.send({"type": "offer", "sdp": offer.sdp.as_text()})
+
+    def _on_connection_state(self, webrtc, _pspec, v: Viewer):
+        state = webrtc.get_property("connection-state")
+        log.info("viewer %s: %s", v.id, state.value_nick)
+        if state == GstWebRTC.WebRTCPeerConnectionState.CONNECTED and not v.connected:
+            v.connected = True
+            GLib.idle_add(self.force_keyframe)  # its first frame is a keyframe, not mid-GOP
+
+    def on_answer(self, viewer_id: str, sdp: str):
+        v = self.viewers.get(viewer_id)
+        if not v:
+            return
+        def apply():
+            if v.webrtc is None:
+                return False
+            res, msg = GstSdp.SDPMessage.new_from_text(sdp)
+            if res != GstSdp.SDPResult.OK:
+                v.send({"type": "error", "message": "bad answer"})
+                return False
+            answer = GstWebRTC.WebRTCSessionDescription.new(GstWebRTC.WebRTCSDPType.ANSWER, msg)
+            v.webrtc.emit("set-remote-description", answer, Gst.Promise.new())
+            return False
+        GLib.idle_add(apply)
+
+    def on_ice(self, viewer_id: str, candidate: str, mline: int):
+        v = self.viewers.get(viewer_id)
+        if v and candidate:
+            GLib.idle_add(lambda: (v.webrtc and v.webrtc.emit("add-ice-candidate", mline, candidate)) and False)
+
+    def remove_viewer(self, viewer_id: str):
+        v = self.viewers.pop(viewer_id, None)
+        if v:
+            GLib.idle_add(self._remove_viewer, v)
+
+    def _remove_viewer(self, v: Viewer):
+        if self.pipeline and v.tee_pad:
+            pad = v.tee_pad
+
+            def unlink(p, _info):
+                p.unlink(v.queue.get_static_pad("sink"))
+                GLib.idle_add(self._drop_elements, v, p)
+                return Gst.PadProbeReturn.REMOVE
+            pad.add_probe(Gst.PadProbeType.IDLE, unlink)
+        if not self.viewers and not self._stop_timer:
+            # A moment's grace: a page reload reconnects without restarting the capture.
+            self._stop_timer = GLib.timeout_add_seconds(5, self._maybe_stop)
+        return False
+
+    def _drop_elements(self, v: Viewer, pad: Gst.Pad):
+        if self.tee:
+            self.tee.release_request_pad(pad)
+        for el in (v.webrtc, v.queue):
+            if el is not None and self.pipeline:
+                el.set_state(Gst.State.NULL)
+                self.pipeline.remove(el)
+        v.webrtc = v.queue = v.tee_pad = v.channel = None
+        return False
+
+    # -- control --------------------------------------------------------------
+
+    def on_input(self, viewer_id: str, text: str):
+        """A pointer event from a viewer's data channel (asyncio thread). Applied only from the
+        controller."""
+        v = self.viewers.get(viewer_id)
+        if not v or not v.controlling:
+            return
+        try:
+            ev = json.loads(text)
+            self.x.pointer(ev["t"], float(ev["x"]), float(ev["y"]), self.region)
+        except (ValueError, KeyError, TypeError) as exc:
+            log.debug("bad input from %s: %s", viewer_id, exc)
+
+    def set_control(self, viewer_id: str, want: bool):
+        v = self.viewers.get(viewer_id)
+        if not v:
+            return
+        if want and not (self.args.control and self.x.can_inject):
+            v.send({"type": "control", "active": False,
+                    "reason": "control is off on this streamer" if not self.args.control else "XTest is unavailable"})
+            return
+        if want:
+            for other in self.viewers.values():
+                if other.controlling and other is not v:
+                    other.controlling = False
+                    other.send({"type": "control", "active": False, "reason": "another viewer took control"})
+            self.x.release()
+            v.controlling = True
+            log.info("viewer %s has control", v.id)
+        elif v.controlling:
+            v.controlling = False
+            self.x.release()
+            log.info("viewer %s gave up control", v.id)
+        v.send({"type": "control", "active": v.controlling})
+        self.broadcast_viewers()
+
+    def drop_control(self, viewer_id: str):
+        v = self.viewers.get(viewer_id)
+        if v and v.controlling:
+            v.controlling = False
+            self.x.release()
+
+    def broadcast_viewers(self):
+        count = len(self.viewers)
+        controlled = any(v.controlling for v in self.viewers.values())
+        for v in self.viewers.values():
+            v.send({"type": "viewers", "count": count, "controlled": controlled})
+
+
+# ── HTTP + WebSocket (standard library only) ────────────────────────────────
+
+class WebSocket:
+    """A server-side WebSocket on an asyncio stream: text frames, ping/pong, close."""
+
+    def __init__(self, reader, writer):
+        self.reader, self.writer = reader, writer
+        self.closed = False
+        self._lock = asyncio.Lock()
+
+    async def recv(self) -> str | None:
+        parts, first_op = [], None
+        while True:
+            try:
+                head = await self.reader.readexactly(2)
+            except (asyncio.IncompleteReadError, ConnectionError):
+                return None
+            fin, op = head[0] & 0x80, head[0] & 0x0F
+            masked, n = head[1] & 0x80, head[1] & 0x7F
+            if n == 126:
+                n = struct.unpack("!H", await self.reader.readexactly(2))[0]
+            elif n == 127:
+                n = struct.unpack("!Q", await self.reader.readexactly(8))[0]
+            if n > 1 << 20:
+                return None
+            mask = await self.reader.readexactly(4) if masked else b"\0\0\0\0"
+            data = bytearray(await self.reader.readexactly(n))
+            for i in range(n):
+                data[i] ^= mask[i & 3]
+            if op == 0x8:  # close
+                await self._send(0x8, bytes(data[:2]))
+                return None
+            if op == 0x9:  # ping
+                await self._send(0xA, bytes(data))
+                continue
+            if op == 0xA:
+                continue
+            if op != 0x0:
+                first_op = op
+            parts.append(bytes(data))
+            if fin:
+                if first_op != 0x1:
+                    parts, first_op = [], None
+                    continue
+                return b"".join(parts).decode("utf-8", "replace")
+
+    async def send(self, text: str):
+        await self._send(0x1, text.encode())
+
+    async def _send(self, op: int, payload: bytes):
+        if self.closed:
+            return
+        n = len(payload)
+        head = bytes([0x80 | op]) + (bytes([n]) if n < 126 else
+                                     bytes([126]) + struct.pack("!H", n) if n < 1 << 16 else
+                                     bytes([127]) + struct.pack("!Q", n))
+        async with self._lock:
+            try:
+                self.writer.write(head + payload)
+                await self.writer.drain()
+            except (ConnectionError, RuntimeError):
+                self.closed = True
+
+
+class Server:
+    def __init__(self, args, streamer: Streamer):
+        self.args = args
+        self.streamer = streamer
+
+    def _allowed(self, query: dict) -> bool:
+        return not self.args.key or query.get("key", [""])[0] == self.args.key
+
+    async def handle(self, reader, writer):
+        try:
+            request = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 10)
+        except (asyncio.TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, ConnectionError):
+            writer.close()
+            return
+        lines = request.decode("latin-1").split("\r\n")
+        try:
+            method, target, _ = lines[0].split(" ", 2)
+        except ValueError:
+            writer.close()
+            return
+        headers = {}
+        for line in lines[1:]:
+            if ":" in line:
+                k, v = line.split(":", 1)
+                headers[k.strip().lower()] = v.strip()
+        url = urlsplit(target)
+        query = parse_qs(url.query)
+        if url.path == "/ws" and headers.get("upgrade", "").lower() == "websocket":
+            if not self._allowed(query):
+                await self._respond(writer, 403, b"forbidden\n", "text/plain")
+                return
+            await self._websocket(reader, writer, headers)
+            return
+        if method != "GET":
+            await self._respond(writer, 405, b"", "text/plain")
+            return
+        if not self._allowed(query):
+            await self._respond(writer, 403, b"This stream needs its key: open the address with ?key=...\n", "text/plain")
+            return
+        name = "index.html" if url.path in ("/", "/index.html") else None
+        if name is None:
+            await self._respond(writer, 404, b"not found\n", "text/plain")
+            return
+        await self._respond(writer, 200, (WWW / name).read_bytes(), "text/html; charset=utf-8")
+
+    @staticmethod
+    async def _respond(writer, status: int, body: bytes, ctype: str):
+        reason = {200: "OK", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed"}[status]
+        writer.write(f"HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {len(body)}\r\n"
+                     f"Cache-Control: no-store\r\nConnection: close\r\n\r\n".encode() + body)
+        try:
+            await writer.drain()
+        finally:
+            writer.close()
+
+    async def _websocket(self, reader, writer, headers):
+        key = headers.get("sec-websocket-key", "")
+        accept = base64.b64encode(hashlib.sha1((key + WS_GUID).encode()).digest()).decode()
+        writer.write(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                      f"Sec-WebSocket-Accept: {accept}\r\n\r\n").encode())
+        await writer.drain()
+        ws = WebSocket(reader, writer)
+        loop = asyncio.get_running_loop()
+        s = self.streamer
+        if len(s.viewers) >= self.args.max_viewers:
+            await ws.send(json.dumps({"type": "error", "message": f"the stream is full ({self.args.max_viewers} viewers)"}))
+            writer.close()
+            return
+        vid = secrets.token_hex(4)
+
+        def send(msg: dict):
+            # From any thread: the GStreamer callbacks run on its threads.
+            asyncio.run_coroutine_threadsafe(ws.send(json.dumps(msg)), loop)
+
+        peer = writer.get_extra_info("peername")
+        log.info("viewer %s joined from %s", vid, peer[0] if peer else "?")
+        viewer = Viewer(vid, send)
+        send({"type": "hello", "id": vid, "control_allowed": bool(self.args.control and s.x.can_inject),
+              "width": s.out_w, "height": s.out_h})
+        s.add_viewer(viewer)
+        s.broadcast_viewers()
+        try:
+            while True:
+                text = await ws.recv()
+                if text is None:
+                    break
+                try:
+                    msg = json.loads(text)
+                except ValueError:
+                    continue
+                kind = msg.get("type")
+                if kind == "answer":
+                    s.on_answer(vid, msg.get("sdp", ""))
+                elif kind == "ice":
+                    s.on_ice(vid, msg.get("candidate", ""), int(msg.get("sdpMLineIndex", 0)))
+                elif kind == "control":
+                    s.set_control(vid, bool(msg.get("want")))
+        finally:
+            log.info("viewer %s left", vid)
+            s.drop_control(vid)
+            s.remove_viewer(vid)
+            s.broadcast_viewers()
+            ws.closed = True
+            writer.close()
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    p.add_argument("--display", default=os.environ.get("DISPLAY", ":0"), help="X display to stream (default $DISPLAY or :0)")
+    p.add_argument("--bind", default="0.0.0.0", help="address to listen on (default all)")
+    p.add_argument("--port", type=int, default=8080)
+    p.add_argument("--fps", type=int, default=30)
+    p.add_argument("--bitrate", type=int, default=6000, help="kbit/s (default 6000)")
+    p.add_argument("--scale", type=float, default=1.0, help="stream at this fraction of the screen's size (default 1)")
+    p.add_argument("--region", help="stream only x,y,width,height of the screen (default all of it)")
+    p.add_argument("--encoder", default="auto", choices=("auto",) + ENCODERS,
+                   help="H.264 encoder (default: the Jetson's nvv4l2h264enc, else x264enc, else openh264enc)")
+    p.add_argument("--control", action=argparse.BooleanOptionalAction, default=True,
+                   help="let a viewer take control (default yes; --no-control: view only)")
+    p.add_argument("--key", default=os.environ.get("RAMMPUI_STREAM_KEY", ""),
+                   help="require ?key=<this> in the address (default none: anyone on the network)")
+    p.add_argument("--max-viewers", type=int, default=4)
+    p.add_argument("--show-pointer", action="store_true", help="draw the X pointer into the stream")
+    p.add_argument("--stun", default="", help="STUN server (stun://host:port); not needed on one network")
+    p.add_argument("-v", "--verbose", action="store_true")
+    args = p.parse_args(argv)
+    if not 0 < args.scale <= 1:
+        p.error("--scale must be in (0, 1]")
+
+    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
+                        format="%(asctime)s %(levelname)s %(message)s")
+    Gst.init(None)
+    missing = [e for e in ("ximagesrc", "webrtcbin", "rtph264pay", "h264parse", "nicesrc") if not Gst.ElementFactory.find(e)]
+    if missing:
+        sys.exit(f"missing GStreamer elements: {', '.join(missing)} -- see README.md for the packages")
+    xdisplay = XDisplay(args.display)
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        streamer = Streamer(args, xdisplay, loop)
+        server = Server(args, streamer)
+        srv = await asyncio.start_server(server.handle, args.bind, args.port)
+        log.info("screen %dx%d on %s; encoder %s; control %s%s",
+                 xdisplay.width, xdisplay.height, args.display, streamer.encoder,
+                 "available" if args.control and xdisplay.can_inject else "off",
+                 "; key required" if args.key else "")
+        log.info("open http://<this machine>:%d/%s", args.port, f"?key={args.key}" if args.key else "")
+        stop = asyncio.Event()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            loop.add_signal_handler(sig, stop.set)
+        async with srv:
+            await stop.wait()
+        xdisplay.release()
+        if streamer.pipeline:
+            streamer.pipeline.set_state(Gst.State.NULL)
+        streamer.glib.quit()
+
+    asyncio.run(run())
+
+
+if __name__ == "__main__":
+    main()

@@ -16,6 +16,9 @@
          X input method, Web Remote Control on, no relative mouse mode.
       6. Adds rammpui-x.sh next to it, to run the app without the desktop
          (see Copy-BareXLauncher).
+      7. Adds rammpui-stream.sh and UIStream/ next to it, to stream the UI to
+         browsers on the same network (see Copy-UIStream; UE's Pixel Streaming
+         does not build for Linux arm64).
 
     The Remote Control presets aren't referenced by the map they bind to, so
     the cooker only includes them through DirectoriesToAlwaysCook in
@@ -303,6 +306,39 @@ function Copy-BareXLauncher([string]$PackageDir) {
     }
 }
 
+# -- Helper: the UI streamer for the Jetson ---------------------------------
+# Scripts/rammpui-stream.sh and Scripts/UIStream (the streamer and its viewer
+# page) go next to each launch script that got the Jetson defaults: they stream
+# the screen to browsers on the same network over WebRTC, with the Jetson's
+# hardware H.264 encoder, and optional touch control (README: Linux ARM64,
+# streaming the UI to other devices). UIStream/test (the streamer's own test
+# bench) stays out. Text is written with LF line ends, as for rammpui-x.sh.
+function Copy-UIStream([string]$PackageDir) {
+    $launcherSource = Join-Path $ProjectRoot "Scripts\rammpui-stream.sh"
+    $streamSource = Join-Path $ProjectRoot "Scripts\UIStream"
+    if (-not (Test-Path $launcherSource) -or -not (Test-Path $streamSource)) {
+        Write-Warning "No $launcherSource or $streamSource, so the package has no UI streamer."
+        return
+    }
+    $files = @(Get-ChildItem -Path $streamSource -Recurse -File | Where-Object {
+        $rel = $_.FullName.Substring($streamSource.Length + 1)
+        -not ($rel -like "test\*" -or $rel -like "*__pycache__*" -or $rel -like "*.pyc")
+    })
+    $utf8 = New-Object System.Text.UTF8Encoding $false
+    $launchers = @(Get-ChildItem -Path $PackageDir -Filter "*-Arm64.sh" -File -Recurse -Depth 1)
+    foreach ($launcher in $launchers) {
+        $text = [IO.File]::ReadAllText($launcherSource) -replace "`r`n", "`n"
+        [IO.File]::WriteAllText((Join-Path $launcher.DirectoryName "rammpui-stream.sh"), $text, $utf8)
+        foreach ($file in $files) {
+            $rel = $file.FullName.Substring($streamSource.Length + 1)
+            $target = Join-Path (Join-Path $launcher.DirectoryName "UIStream") $rel
+            New-Item -ItemType Directory -Force -Path (Split-Path $target) | Out-Null
+            [IO.File]::WriteAllText($target, ([IO.File]::ReadAllText($file.FullName) -replace "`r`n", "`n"), $utf8)
+        }
+        Write-Host "rammpui-stream.sh and UIStream ($($files.Count) files: the UI streamer) added to $($launcher.DirectoryName)"
+    }
+}
+
 # -- Result ----------------------------------------------------------------
 Write-Host ""
 if ($buildExitCode -eq 0) {
@@ -312,6 +348,7 @@ if ($buildExitCode -eq 0) {
         exit 2
     }
     Copy-BareXLauncher $ArchiveDir
+    Copy-UIStream $ArchiveDir
     Write-Host "Build SUCCEEDED. Output: $ArchiveDir" -ForegroundColor Green
 } else {
     Write-Host "Build FAILED (exit code $buildExitCode)." -ForegroundColor Red

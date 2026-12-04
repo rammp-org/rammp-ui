@@ -1,2 +1,4 @@
 # Shell scripts run on the Jetson: sh reads a CR as part of each line.
 *.sh text eol=lf
+# The UI streamer runs there too (Scripts/UIStream, copied into the Jetson package).
+Scripts/UIStream/** text eol=lf
