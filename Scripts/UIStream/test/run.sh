@@ -14,9 +14,14 @@ T=$(mktemp -d)
 # A display of its own, so the test's taps can never land in someone's real session: Xvfb picks a
 # free number (or TEST_DISPLAY, refused if something already has it).
 if [ -n "${TEST_DISPLAY:-}" ]; then
-    D=$TEST_DISPLAY
-    [ -e "/tmp/.X11-unix/X${D#:}" ] && { echo "display $D is already in use"; exit 2; }
-    Xvfb $D -screen 0 1080x1920x24 -nolisten tcp > $T/xvfb.log 2>&1 & XV=$!
+    D=$TEST_DISPLAY; N=${D#:}; N=${N%%.*}  # :1.0 -> 1
+    [ -e "/tmp/.X11-unix/X$N" ] && { echo "display $D is already in use"; exit 2; }
+    Xvfb :$N -screen 0 1080x1920x24 -nolisten tcp > $T/xvfb.log 2>&1 & XV=$!
+    # Nothing connects until this Xvfb is up: otherwise the app and streamer could reach another
+    # X server on that display.
+    for _ in $(seq 50); do [ -e "/tmp/.X11-unix/X$N" ] && break; kill -0 $XV 2>/dev/null || break; sleep 0.1; done
+    if ! kill -0 $XV 2>/dev/null || [ ! -e "/tmp/.X11-unix/X$N" ]; then echo "Xvfb did not start"; cat $T/xvfb.log; exit 2; fi
+    D=:$N
 else
     Xvfb -displayfd 3 -screen 0 1080x1920x24 -nolisten tcp 3> $T/display > $T/xvfb.log 2>&1 & XV=$!
     for _ in $(seq 50); do [ -s $T/display ] && break; sleep 0.1; done
