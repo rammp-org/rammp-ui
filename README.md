@@ -244,7 +244,7 @@ flowchart TB
 | `OnPropertyChanged` | BP_RAMMP_RemoteDisplay | Any widget observing a specific key | Notify that a key-value property in the store was modified |
 | `3DProjectionEnabled` | UI toggle | ProjectionManager | Switch between 2D decal and 3D PGM camera projection |
 | `PlanarProjectionEnabled` | UI toggle | BP_CameraProjection | Enable/disable planar decal projection mesh |
-| `EllipsoidalProjectionEnabled` | UI toggle | BP_CameraProjection | Enable/disable ellipsoidal decal projection mesh (RammsUI's closed `ellipsoid`, 3 m x 2 m across and 2 m tall around the chair, from the floor up) |
+| `EllipsoidalProjectionEnabled` | UI toggle | BP_CameraProjection | Enable/disable ellipsoidal decal projection mesh: RammsUI's bowl (`half_ellipsoid`, 3 m x 2 m across, from the floor up to its rim at 90 cm) and its top half (`360EllipsoidTop`, a `URammsProjectionDomeComponent`), which reaches the **Ellipsoid top height** setting above the rim (1 m by default; Open leaves the bowl) |
 | `ObstacleHeightChanged` | UI slider | BP_CollisionDetection | Adjust height threshold for obstacle coloring |
 | `DropoffDepthChanged` | UI slider | BP_CollisionDetection | Adjust depth threshold for dropoff coloring |
 
