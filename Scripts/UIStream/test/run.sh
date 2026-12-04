@@ -27,7 +27,13 @@ sleep 1.5
 DISPLAY=$D $PY "$HERE/testapp.py" 1080 1920 > $T/app.log 2>&1 & APP=$!
 sleep 1.5
 $PY "$HERE/../rammpui_stream.py" --display $D --port 8099 --encoder ${ENC:-x264enc} --connect-timeout 5 ${EXTRA:-} > $T/stream.log 2>&1 & ST=$!
-sleep 2
+# Only once this streamer is serving: if it could not take the port (another streamer has it), the
+# browsers would be testing -- and tapping on -- that one instead.
+for _ in $(seq 100); do grep -q "open http://" $T/stream.log && break; kill -0 $ST 2>/dev/null || break; sleep 0.1; done
+if ! grep -q "open http://" $T/stream.log || ! kill -0 $ST 2>/dev/null; then
+    echo "the streamer did not start:"; tail -20 $T/stream.log
+    kill $ST $APP $XV 2>/dev/null; wait 2>/dev/null; exit 2
+fi
 URL=${URL:-http://127.0.0.1:8099/} APPLOG=$T/app.log STREAMLOG=$T/stream.log NODE_PATH=${NODE_PATH:-$(npm root -g)} \
     timeout 120 node "$HERE/e2e.js"; RC=$?
 kill $ST $APP $XV 2>/dev/null; wait 2>/dev/null
