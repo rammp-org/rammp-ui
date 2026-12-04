@@ -99,7 +99,57 @@ const status = (page) => page.textContent('#status');
   await b.close(); await sleep(1500);
   check('a controller leaving mid-press releases the button', appLines().slice(before).some(l => l.startsWith('release')), appLines().slice(before).join(' | '));
 
-  // 6. Everyone leaves: the pipeline stops; a new viewer starts it again.
+  // 6. A controller whose video connection drops, while its signalling socket stays, lets go of the
+  //    button at once and loses control -- and only it: another viewer watches on.
+  const e = await viewer(browser, 400, 700);
+  p = await pagePoint(a, 0.4, 0.4); await a.mouse.move(p.px, p.py);
+  await a.click('#control');
+  await a.waitForFunction(() => document.getElementById('control').getAttribute('aria-pressed') === 'true', null, { timeout: 5000 });
+  p = await pagePoint(a, 0.4, 0.4); await a.mouse.move(p.px, p.py); await a.mouse.down(); await sleep(400);
+  before = appLines().length;
+  await a.evaluate(() => pc.close());
+  let revoked = false;
+  for (let i = 0; i < 90 && !revoked; i++) { await sleep(500); revoked = (await status(a)).includes('video connection dropped') || (await a.$eval('#control', e => e.getAttribute('aria-pressed'))) === 'false'; }
+  check('a controller whose video drops loses control', revoked, await status(a));
+  check('and its held button is let go', appLines().slice(before).some(l => l.startsWith('release')), appLines().slice(before).join(' | ') || 'nothing');
+  await a.mouse.up();
+  const e0 = await e.evaluate(() => document.getElementById('video').currentTime); await sleep(1500);
+  const e1 = await e.evaluate(() => document.getElementById('video').currentTime);
+  check('another viewer keeps watching through it', e1 - e0 > 1.0 && (await status(e)).startsWith('Live'), `${(e1 - e0).toFixed(2)} s, ${await status(e)}`);
+  await a.waitForFunction(() => document.getElementById('video').readyState >= 2 && !document.getElementById('video').paused, null, { timeout: 20000 });
+  check('and the dropped viewer reconnects', (await status(a)).startsWith('Live'), await status(a));
+  await e.close();
+
+  // 7. The signalling socket: only this server's own page may open it, and a message cannot grow
+  //    without end through fragments.
+  const http = require('http'), net = require('net');
+  const u = new (require('url').URL)(URL);
+  const upgrade = (origin) => new Promise(res => {
+    const req = http.request({ host: u.hostname, port: u.port, path: '/ws' + u.search, headers: Object.assign(
+      { Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==', 'Sec-WebSocket-Version': '13' },
+      origin ? { Origin: origin } : {}) });
+    req.on('upgrade', (_r, sock) => { sock.destroy(); res(101); });
+    req.on('response', r => { res(r.statusCode); r.resume(); });
+    req.on('error', () => res(0));
+    req.end();
+  });
+  check('a WebSocket from another origin is refused', (await upgrade('http://evil.example')) === 403);
+  check('one from this page\'s origin is accepted', (await upgrade(`http://${u.host}`)) === 101);
+  const cut = await new Promise(res => {
+    const sock = net.connect(+u.port, u.hostname, () => {
+      sock.write(`GET /ws${u.search} HTTP/1.1\r\nHost: ${u.host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n` +
+        'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n');
+      const frame = (op, n) => { const h = Buffer.from([op, 0x80 | 126, n >> 8, n & 255, 0, 0, 0, 0]); return Buffer.concat([h, Buffer.alloc(n, 0x61)]); };
+      let sent = 0;
+      const pump = () => { if (sock.destroyed) return; sock.write(frame(sent ? 0x00 : 0x01, 60000)); if (++sent < 200) setTimeout(pump, 5); else res(false); };
+      setTimeout(pump, 200);
+    });
+    sock.on('close', () => res(true)); sock.on('error', () => res(true));
+    setTimeout(() => res(false), 15000);
+  });
+  check('an endless fragmented message is cut off', cut);
+
+  // 8. Everyone leaves: the pipeline stops; a new viewer starts it again.
   await a.close(); await sleep(7000);
   const slog = fs.readFileSync(STREAMLOG, 'utf8');
   check('the pipeline stops when nobody watches', slog.includes('pipeline stopped'));

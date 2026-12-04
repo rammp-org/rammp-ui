@@ -20,5 +20,5 @@ sleep 2
 URL=${URL:-http://127.0.0.1:8099/} APPLOG=$T/app.log STREAMLOG=$T/stream.log NODE_PATH=${NODE_PATH:-$(npm root -g)} \
     timeout 120 node "$HERE/e2e.js"; RC=$?
 kill $ST $APP $XV 2>/dev/null; wait 2>/dev/null
-[ $RC -eq 0 ] || { echo "--- stream log"; tail -30 $T/stream.log; }
+[ $RC -eq 0 ] && [ -z "${SHOWLOG:-}" ] || { echo "--- stream log"; tail -${SHOWLOG:-30} $T/stream.log; }
 exit $RC

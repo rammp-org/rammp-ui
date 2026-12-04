@@ -160,6 +160,7 @@ def encode_chain(encoder: str, width: int, height: int, fps: int, kbps: int) -> 
 class Viewer:
     id: str
     send: callable                      # send(dict) to this viewer's WebSocket, from any thread
+    close: callable = None              # close its WebSocket (then it reconnects), from any thread
     queue: Gst.Element | None = None
     webrtc: Gst.Element | None = None
     tee_pad: Gst.Pad | None = None
@@ -220,16 +221,39 @@ class Streamer:
         log.info("streaming %dx%d of %s (from %dx%d at %d,%d), %d fps, %d kbit/s, %s",
                  self.out_w, self.out_h, self.x.name, w, h, x, y, a.fps, a.bitrate, self.encoder)
 
+    def _viewer_of(self, obj) -> Viewer | None:
+        """The viewer whose own elements (its queue, its webrtcbin and what is inside it) obj is."""
+        while obj is not None:
+            for v in self.viewers.values():
+                if obj == v.webrtc or obj == v.queue:
+                    return v
+            obj = obj.get_parent()
+        return None
+
     def _on_error(self, _bus, msg):
         err, dbg = msg.parse_error()
+        owner = self._viewer_of(msg.src)
+        if owner is not None:
+            # One viewer's connection failed (its peer went away, say, and its SCTP association with
+            # it): only that viewer is dropped -- its page reconnects -- and everyone else watches on.
+            log.warning("viewer %s: its connection failed (%s); dropping it", owner.id, err.message)
+            self.loop.call_soon_threadsafe(self.media_lost, owner.id, True)
+            owner.send({"type": "error", "message": "the video connection failed; reconnecting"})
+            if owner.close:
+                owner.close()
+            return
         log.error("gstreamer error: %s (%s)", err.message, dbg)
-        # Drop everyone; the next viewer starts a fresh pipeline.
+        # The shared capture or encoder failed: drop everyone. Each page reconnects, and the first to
+        # come back starts a fresh pipeline.
         for v in list(self.viewers.values()):
             v.send({"type": "error", "message": f"stream failed: {err.message}"})
+            if v.close:
+                v.close()
         GLib.idle_add(self._teardown)
 
     def _teardown(self):
         if self.pipeline:
+            self.pipeline.get_bus().remove_signal_watch()
             self.pipeline.set_state(Gst.State.NULL)
             self.pipeline = self.tee = self.enc = None
         for v in self.viewers.values():
@@ -311,6 +335,14 @@ class Streamer:
         if state == GstWebRTC.WebRTCPeerConnectionState.CONNECTED and not v.connected:
             v.connected = True
             GLib.idle_add(self.force_keyframe)  # its first frame is a keyframe, not mid-GOP
+        elif state in (GstWebRTC.WebRTCPeerConnectionState.DISCONNECTED,
+                       GstWebRTC.WebRTCPeerConnectionState.FAILED,
+                       GstWebRTC.WebRTCPeerConnectionState.CLOSED):
+            # The media (and the input channel with it) can go while the signalling socket stays: let
+            # go of a held button at once, and give up control unless it is only a blip (DISCONNECTED
+            # can recover by itself). On the asyncio thread, which owns the X connection.
+            lost = state != GstWebRTC.WebRTCPeerConnectionState.DISCONNECTED
+            self.loop.call_soon_threadsafe(self.media_lost, v.id, lost)
 
     def on_answer(self, viewer_id: str, sdp: str):
         v = self.viewers.get(viewer_id)
@@ -399,6 +431,17 @@ class Streamer:
         v.send({"type": "control", "active": v.controlling})
         self.broadcast_viewers()
 
+    def media_lost(self, viewer_id: str, revoke: bool):
+        v = self.viewers.get(viewer_id)
+        if not v or not v.controlling:
+            return
+        self.x.release()
+        if revoke:
+            v.controlling = False
+            log.info("viewer %s lost control: its video connection closed", v.id)
+            v.send({"type": "control", "active": False, "reason": "the video connection dropped"})
+            self.broadcast_viewers()
+
     def drop_control(self, viewer_id: str):
         v = self.viewers.get(viewer_id)
         if v and v.controlling:
@@ -414,6 +457,10 @@ class Streamer:
 
 # ── HTTP + WebSocket (standard library only) ────────────────────────────────
 
+MAX_MESSAGE = 1 << 20     # bytes in one WebSocket message, however it is fragmented
+MAX_FRAGMENTS = 64
+
+
 class WebSocket:
     """A server-side WebSocket on an asyncio stream: text frames, ping/pong, close."""
 
@@ -423,7 +470,7 @@ class WebSocket:
         self._lock = asyncio.Lock()
 
     async def recv(self) -> str | None:
-        parts, first_op = [], None
+        parts, first_op, total = [], None, 0
         while True:
             try:
                 head = await self.reader.readexactly(2)
@@ -435,7 +482,9 @@ class WebSocket:
                 n = struct.unpack("!H", await self.reader.readexactly(2))[0]
             elif n == 127:
                 n = struct.unpack("!Q", await self.reader.readexactly(8))[0]
-            if n > 1 << 20:
+            # A message is bounded as a whole, not per frame: a peer must not grow it without end
+            # with non-final continuations.
+            if n > MAX_MESSAGE or total + n > MAX_MESSAGE or len(parts) >= MAX_FRAGMENTS:
                 return None
             mask = await self.reader.readexactly(4) if masked else b"\0\0\0\0"
             data = bytearray(await self.reader.readexactly(n))
@@ -452,9 +501,10 @@ class WebSocket:
             if op != 0x0:
                 first_op = op
             parts.append(bytes(data))
+            total += n
             if fin:
                 if first_op != 0x1:
-                    parts, first_op = [], None
+                    parts, first_op, total = [], None, 0
                     continue
                 return b"".join(parts).decode("utf-8", "replace")
 
@@ -484,6 +534,22 @@ class Server:
     def _allowed(self, query: dict) -> bool:
         return not self.args.key or query.get("key", [""])[0] == self.args.key
 
+    def _origin_ok(self, headers: dict) -> bool:
+        """A browser's WebSocket says which page opened it (CORS does not cover WebSockets): only this
+        server's own viewer page may connect, or an origin given with --allow-origin -- not any page
+        that happens to know the Jetson's address and could take control. A client that is not a
+        browser sends no Origin."""
+        origin = headers.get("origin")
+        if origin is None:
+            return True
+        if origin in self.args.allow_origin:
+            return True
+        netloc = urlsplit(origin).netloc.lower()
+        ok = bool(netloc) and netloc == headers.get("host", "").lower()
+        if not ok:
+            log.warning("refused a WebSocket from origin %s (host %s)", origin, headers.get("host"))
+        return ok
+
     async def handle(self, reader, writer):
         try:
             request = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 10)
@@ -504,7 +570,7 @@ class Server:
         url = urlsplit(target)
         query = parse_qs(url.query)
         if url.path == "/ws" and headers.get("upgrade", "").lower() == "websocket":
-            if not self._allowed(query):
+            if not self._allowed(query) or not self._origin_ok(headers):
                 await self._respond(writer, 403, b"forbidden\n", "text/plain")
                 return
             await self._websocket(reader, writer, headers)
@@ -552,7 +618,13 @@ class Server:
 
         peer = writer.get_extra_info("peername")
         log.info("viewer %s joined from %s", vid, peer[0] if peer else "?")
-        viewer = Viewer(vid, send)
+        def close():
+            def shut():
+                ws.closed = True
+                writer.close()
+            loop.call_soon_threadsafe(shut)
+
+        viewer = Viewer(vid, send, close)
         send({"type": "hello", "id": vid, "control_allowed": bool(self.args.control and s.x.can_inject),
               "width": s.out_w, "height": s.out_h})
         s.add_viewer(viewer)
@@ -598,6 +670,9 @@ def main(argv=None):
     p.add_argument("--key", default=os.environ.get("RAMMPUI_STREAM_KEY", ""),
                    help="require ?key=<this> in the address (default none: anyone on the network)")
     p.add_argument("--max-viewers", type=int, default=4)
+    p.add_argument("--allow-origin", action="append", default=[], metavar="ORIGIN",
+                   help="also accept the signalling WebSocket from this page origin (e.g. https://panel.local); "
+                        "by default only this server's own viewer page may connect")
     p.add_argument("--show-pointer", action="store_true", help="draw the X pointer into the stream")
     p.add_argument("--stun", default="", help="STUN server (stun://host:port); not needed on one network")
     p.add_argument("-v", "--verbose", action="store_true")
