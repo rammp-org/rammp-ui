@@ -310,6 +310,13 @@ class Streamer:
                 v.send({"type": "error", "message": f"cannot start the stream: {exc}"})
                 return False
         v.queue = Gst.ElementFactory.make("queue")
+        # Leaky: a viewer whose connection stalls must not fill its queue and block the shared tee
+        # (freezing everyone). Its oldest packets go instead; its decoder asks for a keyframe (PLI),
+        # which the payloader passes up to the encoder.
+        Gst.util_set_object_arg(v.queue, "leaky", "downstream")
+        v.queue.set_property("max-size-buffers", 0)
+        v.queue.set_property("max-size-bytes", 0)
+        v.queue.set_property("max-size-time", 500 * Gst.MSECOND)
         v.webrtc = Gst.ElementFactory.make("webrtcbin")
         v.webrtc.set_property("bundle-policy", GstWebRTC.WebRTCBundlePolicy.MAX_BUNDLE)
         if self.args.stun:
