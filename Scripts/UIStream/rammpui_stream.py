@@ -264,7 +264,7 @@ class Streamer:
             self.pipeline.get_bus().remove_signal_watch()
             self.pipeline.set_state(Gst.State.NULL)
             self.pipeline = self.tee = self.enc = None
-        for v in self.viewers.values():
+        for v in list(self.viewers.values()):  # the asyncio thread may add or drop viewers meanwhile
             v.queue = v.webrtc = v.tee_pad = v.channel = None
             v.connected = False
         self.departing.clear()
@@ -308,14 +308,17 @@ class Streamer:
         self.pipeline.add(v.queue)
         self.pipeline.add(v.webrtc)
         v.queue.link(v.webrtc)
-        v.tee_pad = self.tee.request_pad_simple("src_%u") if hasattr(self.tee, "request_pad_simple") \
-            else self.tee.get_request_pad("src_%u")
-        v.tee_pad.link(v.queue.get_static_pad("sink"))
         v.webrtc.connect("on-ice-candidate", lambda _w, mline, cand: v.send(
             {"type": "ice", "candidate": cand, "sdpMLineIndex": mline}))
         v.webrtc.connect("notify::connection-state", self._on_connection_state, v)
-        v.queue.sync_state_with_parent()
+        # Bring the new branch up to PLAYING first, and only then link it to the running tee: linked
+        # first, the tee's next frames meet a queue still flushing, and the branch could come up
+        # with no media flowing into it at all (seen: a viewer connected, with no RTP, for good).
         v.webrtc.sync_state_with_parent()
+        v.queue.sync_state_with_parent()
+        v.tee_pad = self.tee.request_pad_simple("src_%u") if hasattr(self.tee, "request_pad_simple") \
+            else self.tee.get_request_pad("src_%u")
+        v.tee_pad.link(v.queue.get_static_pad("sink"))
         trans = v.webrtc.emit("get-transceiver", 0)
         if trans:
             trans.set_property("direction", GstWebRTC.WebRTCRTPTransceiverDirection.SENDONLY)
@@ -324,6 +327,10 @@ class Streamer:
         if v.channel:
             v.channel.connect("on-message-string", lambda _c, text: self.loop.call_soon_threadsafe(
                 self.on_input, v.id, text))
+            # The input channel can close by itself while the video goes on: a held button could then
+            # never be released. Treat it as the connection gone: let go, drop control, and close the
+            # socket so the page reconnects with a working channel.
+            v.channel.connect("on-close", lambda _c: self.loop.call_soon_threadsafe(self.channel_closed, v.id))
         promise = Gst.Promise.new_with_change_func(self._on_offer, v)
         v.webrtc.emit("create-offer", None, promise)
         return False
@@ -453,6 +460,16 @@ class Streamer:
             log.info("viewer %s gave up control", v.id)
         v.send({"type": "control", "active": v.controlling})
         self.broadcast_viewers()
+
+    def channel_closed(self, viewer_id: str):
+        v = self.viewers.get(viewer_id)
+        if not v:
+            return
+        log.info("viewer %s: its input channel closed", v.id)
+        self.media_lost(v.id, True)
+        if v.close:
+            v.send({"type": "error", "message": "the input channel closed; reconnecting"})
+            v.close()
 
     def media_lost(self, viewer_id: str, revoke: bool):
         v = self.viewers.get(viewer_id)
@@ -675,6 +692,15 @@ class Server:
             loop.call_soon_threadsafe(shut)
 
         viewer = Viewer(vid, send, close)
+
+        def give_up():
+            # A page that never answers the offer, or never gets its media connected, would hold a
+            # viewer slot (and keep the capture running) for nothing.
+            if vid in s.viewers and not viewer.connected:
+                log.warning("viewer %s never connected within %g s; dropping it", vid, self.args.connect_timeout)
+                send({"type": "error", "message": "the video connection did not come up; reconnecting"})
+                close()
+        timer = loop.call_later(self.args.connect_timeout, give_up)
         send({"type": "hello", "id": vid, "control_allowed": bool(self.args.control and s.x.can_inject),
               "width": s.out_w, "height": s.out_h})
         s.add_viewer(viewer)
@@ -696,6 +722,7 @@ class Server:
                 elif kind == "control":
                     s.set_control(vid, bool(msg.get("want")))
         finally:
+            timer.cancel()
             log.info("viewer %s left", vid)
             s.drop_control(vid)
             s.remove_viewer(vid)
@@ -720,6 +747,8 @@ def main(argv=None):
     p.add_argument("--key", default=os.environ.get("RAMMPUI_STREAM_KEY", ""),
                    help="require ?key=<this> in the address (default none: anyone on the network)")
     p.add_argument("--max-viewers", type=int, default=4)
+    p.add_argument("--connect-timeout", type=float, default=20.0,
+                   help="seconds a viewer has to get its video connected before it is dropped (default 20)")
     p.add_argument("--allow-host", action="append", default=[], metavar="NAME",
                    help="also answer to this host name (default: IP addresses, localhost, this machine's "
                         "hostname and hostname.local)")
@@ -735,6 +764,9 @@ def main(argv=None):
 
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")
+    # ximagesrc (on GStreamer's threads) and XTest (on the asyncio thread) both use Xlib: its
+    # threading support must be switched on before any display is opened.
+    ctypes.CDLL(ctypes.util.find_library("X11") or "libX11.so.6").XInitThreads()
     Gst.init(None)
     missing = [e for e in ("ximagesrc", "webrtcbin", "rtph264pay", "h264parse", "nicesrc") if not Gst.ElementFactory.find(e)]
     if missing:

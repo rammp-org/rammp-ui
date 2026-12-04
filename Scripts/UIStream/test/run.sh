@@ -15,7 +15,7 @@ Xvfb $D -screen 0 1080x1920x24 -nolisten tcp > $T/xvfb.log 2>&1 & XV=$!
 sleep 1.5
 DISPLAY=$D $PY "$HERE/testapp.py" 1080 1920 > $T/app.log 2>&1 & APP=$!
 sleep 1.5
-$PY "$HERE/../rammpui_stream.py" --display $D --port 8099 --encoder ${ENC:-x264enc} ${EXTRA:-} > $T/stream.log 2>&1 & ST=$!
+$PY "$HERE/../rammpui_stream.py" --display $D --port 8099 --encoder ${ENC:-x264enc} --connect-timeout 5 ${EXTRA:-} > $T/stream.log 2>&1 & ST=$!
 sleep 2
 URL=${URL:-http://127.0.0.1:8099/} APPLOG=$T/app.log STREAMLOG=$T/stream.log NODE_PATH=${NODE_PATH:-$(npm root -g)} \
     timeout 120 node "$HERE/e2e.js"; RC=$?

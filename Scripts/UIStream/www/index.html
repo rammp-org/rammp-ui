@@ -102,7 +102,11 @@ async function answer(sdp) {
   };
   pc.onconnectionstatechange = () => {
     if (pc.connectionState === "connected") { retry = 0; showNote(""); describe(); }
-    else if (pc.connectionState === "failed") { setStatus("Connection failed"); showNote("Connection failed — is this device on the robot's network?"); }
+    else if (pc.connectionState === "failed") {
+      setStatus("Connection failed"); showNote("Connection failed — is this device on the robot's network?");
+      // Closing the socket lets the server let go of any control at once, and reconnects.
+      if (ws) ws.close();
+    }
   };
   await pc.setRemoteDescription({ type: "offer", sdp });
   const ans = await pc.createAnswer();

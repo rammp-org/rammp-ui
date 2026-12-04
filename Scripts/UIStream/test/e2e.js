@@ -120,6 +120,23 @@ const status = (page) => page.textContent('#status');
   check('and the dropped viewer reconnects', (await status(a)).startsWith('Live'), await status(a));
   await e.close();
 
+  // 6b. The input channel closing by itself (the video and the socket still up) mid-drag: let go,
+  //     lose control, and the page reconnects with a working channel.
+  await a.waitForFunction(() => document.getElementById('status').textContent.startsWith('Live'), null, { timeout: 20000 });
+  await a.click('#control');
+  await a.waitForFunction(() => document.getElementById('control').getAttribute('aria-pressed') === 'true', null, { timeout: 5000 });
+  await a.waitForFunction(() => channel && channel.readyState === 'open', null, { timeout: 10000 });
+  p = await pagePoint(a, 0.6, 0.3); await a.mouse.move(p.px, p.py); await a.mouse.down(); await sleep(400);
+  before = appLines().length;
+  await a.evaluate(() => channel.close());
+  let let_go = false;
+  for (let i = 0; i < 40 && !let_go; i++) { await sleep(250); let_go = appLines().slice(before).some(l => l.startsWith('release')); }
+  check('an input channel closing mid-drag lets go of the button', let_go, appLines().slice(before).join(' | ') || 'nothing');
+  await a.mouse.up();
+  await a.waitForFunction(() => document.getElementById('control').getAttribute('aria-pressed') === 'false', null, { timeout: 10000 });
+  await a.waitForFunction(() => document.getElementById('status').textContent.startsWith('Live') && channel && channel.readyState === 'open', null, { timeout: 20000 });
+  check('control is dropped and the page comes back with a working channel', true);
+
   // 7. The signalling socket: only this server's own page may open it, and a message cannot grow
   //    without end through fragments.
   const http = require('http'), net = require('net');
@@ -148,6 +165,16 @@ const status = (page) => page.textContent('#status');
     setTimeout(() => res(false), 15000);
   });
   check('an endless fragmented message is cut off', cut);
+
+  // A socket that never answers its offer is dropped after --connect-timeout (5 s in run.sh).
+  const t0s = Date.now();
+  const dropped = await new Promise(res => {
+    const req = http.request({ host: u.hostname, port: u.port, path: '/ws' + u.search, headers: {
+      Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==', 'Sec-WebSocket-Version': '13' } });
+    req.on('upgrade', (_r, sock) => { sock.on('close', () => res(true)); sock.on('data', () => {}); setTimeout(() => { sock.destroy(); res(false); }, 15000); });
+    req.on('response', r => { res(false); r.resume(); }); req.on('error', () => res(false)); req.end();
+  });
+  check('a viewer that never answers is dropped', dropped, `after ${((Date.now() - t0s) / 1000).toFixed(1)} s`);
 
   // DNS rebinding and framing: a name this machine does not answer to is refused, page and socket
   // alike, even with a matching Origin; the page may not be framed.
