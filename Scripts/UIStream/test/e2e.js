@@ -116,7 +116,7 @@ const status = (page) => page.textContent('#status');
   await a.waitForFunction(() => document.getElementById('control').getAttribute('aria-pressed') === 'true', null, { timeout: 5000 });
   p = await pagePoint(a, 0.4, 0.4); await a.mouse.move(p.px, p.py); await a.mouse.down(); await sleep(400);
   before = appLines().length;
-  await a.evaluate(() => pc.close());
+  await a.evaluate(() => { window.__pc0 = pc; pc.close(); });
   let revoked = false;
   for (let i = 0; i < 90 && !revoked; i++) { await sleep(500); revoked = (await status(a)).includes('video connection dropped') || (await a.$eval('#control', e => e.getAttribute('aria-pressed'))) === 'false'; }
   check('a controller whose video drops loses control', revoked, await status(a));
@@ -125,8 +125,10 @@ const status = (page) => page.textContent('#status');
   const e0 = await e.evaluate(() => document.getElementById('video').currentTime); await sleep(1500);
   const e1 = await e.evaluate(() => document.getElementById('video').currentTime);
   check('another viewer keeps watching through it', e1 - e0 > 1.0 && (await status(e)).startsWith('Live'), `${(e1 - e0).toFixed(2)} s, ${await status(e)}`);
-  await a.waitForFunction(() => document.getElementById('video').readyState >= 2 && !document.getElementById('video').paused, null, { timeout: 20000 });
-  check('and the dropped viewer reconnects', (await status(a)).startsWith('Live'), await status(a));
+  // A new connection, not the old one's last frame still on screen.
+  const back = await a.waitForFunction(() => pc && pc !== window.__pc0 && pc.connectionState === 'connected' &&
+    document.getElementById('status').textContent.startsWith('Live'), null, { timeout: 20000 }).then(() => true, () => false);
+  check('and the dropped viewer reconnects', back, await status(a));
   await e.close();
 
   // 6b. The input channel closing by itself (the video and the socket still up) mid-drag: let go,
@@ -220,6 +222,20 @@ const status = (page) => page.textContent('#status');
   await sleep(1000);
   check('a watching viewer stays connected through it', await a.evaluate(() => ws === window.__ws0 && ws.readyState === 1 && pc.connectionState === 'connected'));
   check('and is told the flooder has gone', !(await status(a)).includes('other viewer'), await status(a));
+
+  // A full stream: a page that cannot join says so, and keeps saying so while it retries.
+  const max = 4, held = [];
+  const nViewers = async () => { const t = await status(a); const m = t.match(/(\d+) other viewer/); return 1 + (m ? +m[1] : 0); };
+  for (let i = (await nViewers()); i < max; i++) held.push(await new Promise(res => {
+    const req = http.request({ host: u.hostname, port: u.port, path: '/ws' + u.search, headers: {
+      Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==', 'Sec-WebSocket-Version': '13' } });
+    req.on('upgrade', (_r, sock) => { sock.on('data', () => {}); sock.on('error', () => {}); res(sock); }); req.end();
+  }));
+  const f = await browser.newPage(); await f.goto(URL);
+  const full = await f.waitForFunction(() => /full/.test(document.getElementById('status').textContent) &&
+    /retrying/.test(document.getElementById('status').textContent), null, { timeout: 3000 }).then(() => true, () => false);
+  check('a page that finds the stream full says so while it retries', full, await status(f));
+  held.forEach(s => s.destroy()); await f.close();
 
   // DNS rebinding and framing: a name this machine does not answer to is refused, page and socket
   // alike, even with a matching Origin; the page may not be framed.

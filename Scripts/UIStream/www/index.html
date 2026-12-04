@@ -40,7 +40,7 @@ const video = document.getElementById("video"), stage = document.getElementById(
 const statusEl = document.getElementById("status"), note = document.getElementById("note");
 const controlBtn = document.getElementById("control");
 const key = new URLSearchParams(location.search).get("key");
-let ws, pc, channel, controlling = false, controlAllowed = false, viewers = 1, retry = 0, controlNote = "";
+let ws, pc, channel, controlling = false, controlAllowed = false, viewers = 1, retry = 0, controlNote = "", lastError = "";
 
 function setStatus(text, live) { statusEl.textContent = text; statusEl.classList.toggle("live", !!live); }
 function showNote(text) { note.textContent = text || ""; note.style.display = text ? "" : "none"; }
@@ -80,6 +80,7 @@ function connect() {
       viewers = msg.count;
       if (pc && pc.connectionState === "connected") describe();
     } else if (msg.type === "error") {
+      lastError = msg.message;  // the server closes the socket next: keep saying why
       setStatus(msg.message);
       showNote(msg.message);
     }
@@ -87,8 +88,10 @@ function connect() {
   ws.onclose = () => {
     setControl(false);
     if (pc) { pc.close(); pc = null; }
-    setStatus("Disconnected — reconnecting…");
-    showNote("Disconnected — reconnecting…");
+    const why = lastError ? `${lastError} — retrying…` : "Disconnected — reconnecting…";
+    lastError = "";
+    setStatus(why);
+    showNote(why);
     setTimeout(connect, Math.min(5000, 500 * 2 ** retry++));
   };
 }
