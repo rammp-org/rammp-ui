@@ -175,6 +175,18 @@ const status = (page) => page.textContent('#status');
     req.on('response', r => { res(false); r.resume(); }); req.on('error', () => res(false)); req.end();
   });
   check('a viewer that never answers is dropped', dropped, `after ${((Date.now() - t0s) / 1000).toFixed(1)} s`);
+  const why = await new Promise(res => {
+    const msgs = [];
+    const req = http.request({ host: u.hostname, port: u.port, path: '/ws' + u.search, headers: {
+      Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==', 'Sec-WebSocket-Version': '13' } });
+    req.on('upgrade', (_r, sock) => { let buf = Buffer.alloc(0);
+      sock.on('data', d => { buf = Buffer.concat([buf, d]);
+        while (buf.length >= 2) { let n = buf[1] & 127, o = 2; if (n === 126) { n = buf.readUInt16BE(2); o = 4; } if (buf.length < o + n) break;
+          if ((buf[0] & 15) === 1) msgs.push(JSON.parse(buf.slice(o, o + n).toString()).type); buf = buf.slice(o + n); } });
+      sock.on('close', () => res(msgs)); });
+    req.on('error', () => res(msgs)); req.end();
+  });
+  check('and is told why before its socket closes', why.includes('error'), why.join(','));
 
   // DNS rebinding and framing: a name this machine does not answer to is refused, page and socket
   // alike, even with a matching Origin; the page may not be framed.

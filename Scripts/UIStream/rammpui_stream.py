@@ -237,6 +237,14 @@ class Streamer:
 
     def _on_error(self, _bus, msg):
         err, dbg = msg.parse_error()
+        # An error can still be on the bus after its element left the pipeline (a viewer's, removed
+        # a moment ago): it concerns nobody still watching.
+        root = msg.src
+        while root is not None and root.get_parent() is not None:
+            root = root.get_parent()
+        if root != self.pipeline:
+            log.debug("ignoring an error from an element no longer in the pipeline: %s", err.message)
+            return
         owner = self._viewer_of(msg.src)
         if owner is not None and owner.id in self.departing:
             log.debug("viewer %s (leaving): %s", owner.id, err.message)
@@ -686,10 +694,18 @@ class Server:
         peer = writer.get_extra_info("peername")
         log.info("viewer %s joined from %s", vid, peer[0] if peer else "?")
         def close():
-            def shut():
+            # After whatever was sent just before it (an error saying why): those sends are queued on
+            # the same loop and take the socket's lock in order, so taking it here waits for them --
+            # for at most 2 s.
+            async def shut():
+                try:
+                    await asyncio.wait_for(ws._lock.acquire(), 2)
+                    ws._lock.release()
+                except asyncio.TimeoutError:
+                    pass
                 ws.closed = True
                 writer.close()
-            loop.call_soon_threadsafe(shut)
+            asyncio.run_coroutine_threadsafe(shut(), loop)
 
         viewer = Viewer(vid, send, close)
 
