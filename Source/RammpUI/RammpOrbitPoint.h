@@ -46,7 +46,7 @@ private:
 	/** Puts the root at its own place plus AheadCM along the chair's forward direction. */
 	void Place(float AheadCM) const;
 
-	/** The root's relative location when play began: where the point is at 0. */
+	/** The root's relative location at the first tick (attached by then): where the point is at 0. */
 	FVector BaseRelativeLocation = FVector::ZeroVector;
 
 	float CurrentAheadCM = 0.0f;

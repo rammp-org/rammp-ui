@@ -46,10 +46,9 @@ bool URammpOrbitPointComponent::IsOrbitCamera(const AActor* Actor)
 void URammpOrbitPointComponent::BeginPlay()
 {
 	Super::BeginPlay();
-	if (const USceneComponent* Root = GetOwner() ? GetOwner()->GetRootComponent() : nullptr)
-	{
-		BaseRelativeLocation = Root->GetRelativeLocation();
-	}
+	// The baseline is taken at the first tick, not here: a child actor spawned after its parent began
+	// play runs BeginPlay before UChildActorComponent attaches it, when its relative location is still
+	// a world one.
 }
 
 void URammpOrbitPointComponent::Place(float AheadCM) const
@@ -81,7 +80,12 @@ void URammpOrbitPointComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 	const float Target = FMath::Max(0.0f, URammsUserSettings::Get()->OrbitPointAheadCM);
 	if (!bPlaced)
 	{
-		// The first frame: straight there, rather than gliding out from the chair at start.
+		// The first frame: attached by now, so the root's relative location is where the point is at 0.
+		if (const USceneComponent* Root = GetOwner() ? GetOwner()->GetRootComponent() : nullptr)
+		{
+			BaseRelativeLocation = Root->GetRelativeLocation();
+		}
+		// Straight there, rather than gliding out from the chair at start.
 		CurrentAheadCM = Target;
 		bPlaced = true;
 		UE_LOG(LogRammpOrbit, Log, TEXT("Orbit point %.0f cm ahead of %s"), Target, *GetNameSafe(Chair(GetOwner())));
