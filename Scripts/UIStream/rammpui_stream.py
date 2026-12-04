@@ -198,6 +198,7 @@ class Streamer:
         self.glib = GLib.MainLoop()
         threading.Thread(target=self.glib.run, name="glib", daemon=True).start()
         self._stop_timer = None
+        self._broadcast_due = False
 
     # -- pipeline life ------------------------------------------------------
 
@@ -454,6 +455,7 @@ class Streamer:
             v.send({"type": "control", "active": False,
                     "reason": "control is off on this streamer" if not self.args.control else "XTest is unavailable"})
             return
+        was = v.controlling
         if want:
             for other in self.viewers.values():
                 if other.controlling and other is not v:
@@ -467,7 +469,8 @@ class Streamer:
             self.x.release()
             log.info("viewer %s gave up control", v.id)
         v.send({"type": "control", "active": v.controlling})
-        self.broadcast_viewers()
+        if v.controlling != was:
+            self.broadcast_viewers()
 
     def channel_closed(self, viewer_id: str):
         v = self.viewers.get(viewer_id)
@@ -497,10 +500,20 @@ class Streamer:
             self.x.release()
 
     def broadcast_viewers(self):
-        count = len(self.viewers)
-        controlled = any(v.controlling for v in self.viewers.values())
-        for v in self.viewers.values():
-            v.send({"type": "viewers", "count": count, "controlled": controlled})
+        # Coalesced: however many changes come in one turn of the loop (a viewer firing control
+        # requests, say), every viewer gets one message with the state after them -- so one viewer
+        # cannot fill the others' send queues and get them dropped.
+        if self._broadcast_due:
+            return
+        self._broadcast_due = True
+
+        def go():
+            self._broadcast_due = False
+            count = len(self.viewers)
+            controlled = any(v.controlling for v in self.viewers.values())
+            for v in self.viewers.values():
+                v.send({"type": "viewers", "count": count, "controlled": controlled})
+        self.loop.call_soon_threadsafe(go)
 
 
 # ── HTTP + WebSocket (standard library only) ────────────────────────────────
@@ -509,6 +522,19 @@ MAX_MESSAGE = 1 << 20     # bytes in one WebSocket message, however it is fragme
 MAX_FRAGMENTS = 64
 MAX_PENDING = 64          # messages waiting to go to one viewer: more, and it is not reading
 WRITE_TIMEOUT = 5.0       # seconds one write may wait for a viewer to take it
+
+
+def hang_up(writer, grace: float | None = None):
+    """Close a connection. grace None: at once, dropping anything unsent -- for a peer that stopped
+    reading, whose close would otherwise wait on it forever (and its reader with it, so its viewer
+    would never be cleaned up). Otherwise: after what is buffered has gone, or after `grace` seconds,
+    whichever is first."""
+    transport = writer.transport
+    if grace is None:
+        transport.abort()
+        return
+    writer.close()
+    asyncio.get_running_loop().call_later(grace, transport.abort)
 
 
 class WebSocket:
@@ -579,7 +605,7 @@ class WebSocket:
                 # It stopped reading: drop it, rather than buffer for it without end.
                 log.warning("a viewer stopped reading its signalling socket; dropping it")
                 self.closed = True
-                self.writer.close()
+                hang_up(self.writer)
             except (ConnectionError, RuntimeError):
                 self.closed = True
 
@@ -693,7 +719,7 @@ class Server:
         s = self.streamer
         if len(s.viewers) >= self.args.max_viewers:
             await ws.send(json.dumps({"type": "error", "message": f"the stream is full ({self.args.max_viewers} viewers)"}))
-            writer.close()
+            hang_up(writer, 2)
             return
         vid = secrets.token_hex(4)
 
@@ -708,7 +734,7 @@ class Server:
                 if ws.pending >= MAX_PENDING:
                     log.warning("viewer %s is not reading its signalling socket; dropping it", vid)
                     ws.closed = True
-                    writer.close()
+                    hang_up(writer)
                     return
                 ws.pending += 1
 
@@ -730,10 +756,11 @@ class Server:
                 try:
                     await asyncio.wait_for(ws._lock.acquire(), 2)
                     ws._lock.release()
+                    flushed = True
                 except asyncio.TimeoutError:
-                    pass
+                    flushed = False
                 ws.closed = True
-                writer.close()
+                hang_up(writer, 2 if flushed else None)
             asyncio.run_coroutine_threadsafe(shut(), loop)
 
         viewer = Viewer(vid, send, close)
@@ -773,7 +800,7 @@ class Server:
             s.remove_viewer(vid)
             s.broadcast_viewers()
             ws.closed = True
-            writer.close()
+            hang_up(writer, 2)
 
 
 def main(argv=None):

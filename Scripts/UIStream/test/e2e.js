@@ -188,22 +188,29 @@ const status = (page) => page.textContent('#status');
   });
   check('and is told why before its socket closes', why.includes('error'), why.join(','));
 
-  // A viewer that keeps asking but never reads what it is sent is dropped, not buffered for.
+  // A viewer that keeps asking but never reads what it is sent is dropped, not buffered for -- and
+  // promptly, freeing its slot -- while a viewer already watching is not disturbed by it.
+  await a.evaluate(() => { window.__ws0 = ws; });
+  const tf = Date.now();
   const flooded = await new Promise(res => {
     const sock = net.connect(+u.port, u.hostname, () => {
       sock.write(`GET /ws${u.search} HTTP/1.1\r\nHost: ${u.host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n` +
         'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n');
       sock.pause();  // never read a byte
-      const ask = Buffer.from(JSON.stringify({ type: 'control', want: true }));
-      const frame = Buffer.concat([Buffer.from([0x81, 0x80 | ask.length, 0, 0, 0, 0]), ask]);
+      // Taking and giving up control in turn: each one changes the state every viewer is told about.
+      const frame = (want) => { const ask = Buffer.from(JSON.stringify({ type: 'control', want })); return Buffer.concat([Buffer.from([0x81, 0x80 | ask.length, 0, 0, 0, 0]), ask]); };
+      const burst = Buffer.concat(Array.from({ length: 200 }, (_, i) => frame(i % 2 === 0)));
       let n = 0;
-      const pump = () => { if (sock.destroyed) return; for (let i = 0; i < 200; i++) sock.write(frame); if (++n < 400) setTimeout(pump, 5); };
+      const pump = () => { if (sock.destroyed) return; sock.write(burst); if (++n < 400) setTimeout(pump, 5); };
       setTimeout(pump, 100);
     });
     sock.on('close', () => res(true)); sock.on('error', () => res(true));
     setTimeout(() => { sock.destroy(); res(false); }, 25000);
   });
-  check('a viewer that never reads is dropped', flooded);
+  check('a viewer that never reads is dropped', flooded, `after ${((Date.now() - tf) / 1000).toFixed(1)} s`);
+  await sleep(1000);
+  check('a watching viewer stays connected through it', await a.evaluate(() => ws === window.__ws0 && ws.readyState === 1 && pc.connectionState === 'connected'));
+  check('and is told the flooder has gone', !(await status(a)).includes('other viewer'), await status(a));
 
   // DNS rebinding and framing: a name this machine does not answer to is refused, page and socket
   // alike, even with a matching Origin; the page may not be framed.
