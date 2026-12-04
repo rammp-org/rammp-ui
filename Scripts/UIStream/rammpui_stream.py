@@ -408,9 +408,13 @@ class Streamer:
             GLib.idle_add(lambda: (v.webrtc and v.webrtc.emit("add-ice-candidate", mline, candidate)) and False)
 
     def remove_viewer(self, viewer_id: str):
-        v = self.viewers.pop(viewer_id, None)
+        v = self.viewers.get(viewer_id)
         if v:
+            # Into departing before out of viewers: _on_error (on the GLib thread) looks in viewers
+            # and then departing, so the viewer is found in one or the other throughout. Out of both
+            # for a moment, an error from its elements would be taken for the shared pipeline's.
             self.departing[v.id] = v
+            self.viewers.pop(viewer_id, None)
             GLib.idle_add(self._remove_viewer, v)
 
     def _remove_viewer(self, v: Viewer):
