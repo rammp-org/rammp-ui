@@ -149,6 +149,23 @@ const status = (page) => page.textContent('#status');
   });
   check('an endless fragmented message is cut off', cut);
 
+  // DNS rebinding and framing: a name this machine does not answer to is refused, page and socket
+  // alike, even with a matching Origin; the page may not be framed.
+  const get = (headers) => new Promise(res => {
+    const req = http.request({ host: u.hostname, port: u.port, path: '/' + u.search, headers }, r => { res(r); r.resume(); });
+    req.on('error', () => res(null)); req.end();
+  });
+  const rebound = await get({ Host: `evil.example:${u.port}` });
+  check('a page asked for under another host name is refused', rebound && rebound.statusCode === 403);
+  const sockRebound = await new Promise(res => {
+    const req = http.request({ host: u.hostname, port: u.port, path: '/ws' + u.search, headers: { Host: `evil.example:${u.port}`,
+      Origin: `http://evil.example:${u.port}`, Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==', 'Sec-WebSocket-Version': '13' } });
+    req.on('upgrade', (_r, sock) => { sock.destroy(); res(101); }); req.on('response', r => { res(r.statusCode); r.resume(); }); req.on('error', () => res(0)); req.end();
+  });
+  check('and so is its socket, even with a matching origin', sockRebound === 403, String(sockRebound));
+  const page = await get({});
+  check('the page cannot be framed', page && /frame-ancestors 'none'/.test(page.headers['content-security-policy'] || '') && page.headers['x-frame-options'] === 'DENY');
+
   // 8. Everyone leaves: the pipeline stops; a new viewer starts it again.
   await a.close(); await sleep(7000);
   const slog = fs.readFileSync(STREAMLOG, 'utf8');

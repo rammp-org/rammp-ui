@@ -31,11 +31,13 @@ import base64
 import ctypes
 import ctypes.util
 import hashlib
+import ipaddress
 import json
 import logging
 import os
 import secrets
 import signal
+import socket
 import struct
 import sys
 import threading
@@ -190,6 +192,9 @@ class Streamer:
         self.tee: Gst.Element | None = None
         self.enc: Gst.Element | None = None
         self.viewers: dict[str, Viewer] = {}
+        # Viewers that have left but whose elements are still in the pipeline (removed on the GLib
+        # thread a moment later): their late errors are still theirs, not the shared pipeline's.
+        self.departing: dict[str, Viewer] = {}
         self.glib = GLib.MainLoop()
         threading.Thread(target=self.glib.run, name="glib", daemon=True).start()
         self._stop_timer = None
@@ -224,7 +229,7 @@ class Streamer:
     def _viewer_of(self, obj) -> Viewer | None:
         """The viewer whose own elements (its queue, its webrtcbin and what is inside it) obj is."""
         while obj is not None:
-            for v in self.viewers.values():
+            for v in list(self.viewers.values()) + list(self.departing.values()):
                 if obj == v.webrtc or obj == v.queue:
                     return v
             obj = obj.get_parent()
@@ -233,6 +238,9 @@ class Streamer:
     def _on_error(self, _bus, msg):
         err, dbg = msg.parse_error()
         owner = self._viewer_of(msg.src)
+        if owner is not None and owner.id in self.departing:
+            log.debug("viewer %s (leaving): %s", owner.id, err.message)
+            return
         if owner is not None:
             # One viewer's connection failed (its peer went away, say, and its SCTP association with
             # it): only that viewer is dropped -- its page reconnects -- and everyone else watches on.
@@ -259,6 +267,7 @@ class Streamer:
         for v in self.viewers.values():
             v.queue = v.webrtc = v.tee_pad = v.channel = None
             v.connected = False
+        self.departing.clear()
         log.info("pipeline stopped")
         return False
 
@@ -334,7 +343,12 @@ class Streamer:
         log.info("viewer %s: %s", v.id, state.value_nick)
         if state == GstWebRTC.WebRTCPeerConnectionState.CONNECTED and not v.connected:
             v.connected = True
-            GLib.idle_add(self.force_keyframe)  # its first frame is a keyframe, not mid-GOP
+            # Its first frame must be a keyframe, not mid-GOP. Asked for more than once: the first
+            # request can land before the new viewer's SRTP is up, and then that keyframe is lost to
+            # it and it would wait for the next one in the GOP (and some encoders' GOP keyframes are
+            # not IDR frames a new decoder can start on).
+            for delay_ms in (0, 300, 1000, 2500):
+                GLib.timeout_add(delay_ms, self.force_keyframe)
         elif state in (GstWebRTC.WebRTCPeerConnectionState.DISCONNECTED,
                        GstWebRTC.WebRTCPeerConnectionState.FAILED,
                        GstWebRTC.WebRTCPeerConnectionState.CLOSED):
@@ -343,6 +357,11 @@ class Streamer:
             # can recover by itself). On the asyncio thread, which owns the X connection.
             lost = state != GstWebRTC.WebRTCPeerConnectionState.DISCONNECTED
             self.loop.call_soon_threadsafe(self.media_lost, v.id, lost)
+            if lost and v.id in self.viewers and v.close:
+                # Gone for good: close its socket too, so the page reconnects with a fresh
+                # connection instead of holding a viewer slot (and the pipeline) with a dead one.
+                v.send({"type": "error", "message": "the video connection closed; reconnecting"})
+                v.close()
 
     def on_answer(self, viewer_id: str, sdp: str):
         v = self.viewers.get(viewer_id)
@@ -368,9 +387,12 @@ class Streamer:
     def remove_viewer(self, viewer_id: str):
         v = self.viewers.pop(viewer_id, None)
         if v:
+            self.departing[v.id] = v
             GLib.idle_add(self._remove_viewer, v)
 
     def _remove_viewer(self, v: Viewer):
+        if not (self.pipeline and v.tee_pad):
+            self.departing.pop(v.id, None)
         if self.pipeline and v.tee_pad:
             pad = v.tee_pad
 
@@ -392,6 +414,7 @@ class Streamer:
                 el.set_state(Gst.State.NULL)
                 self.pipeline.remove(el)
         v.webrtc = v.queue = v.tee_pad = v.channel = None
+        self.departing.pop(v.id, None)
         return False
 
     # -- control --------------------------------------------------------------
@@ -531,6 +554,27 @@ class Server:
         self.args = args
         self.streamer = streamer
 
+    def _host_ok(self, headers: dict) -> bool:
+        """DNS rebinding: a page on evil.example, once that name resolves to the Jetson, sends
+        Host and Origin evil.example and both match. So the Host must be a name this machine
+        answers to -- an IP address, localhost, its own hostname (or hostname.local), or one given
+        with --allow-host -- whatever the Origin says."""
+        host = headers.get("host", "")
+        name = urlsplit("//" + host).hostname or ""
+        if not name:
+            return False
+        try:
+            ipaddress.ip_address(name)
+            return True
+        except ValueError:
+            pass
+        me = socket.gethostname().lower()
+        trusted = {"localhost", me, me.split(".")[0], me.split(".")[0] + ".local"} | {h.lower() for h in self.args.allow_host}
+        if name.lower() in trusted:
+            return True
+        log.warning("refused a request for host %r (--allow-host to accept that name)", host)
+        return False
+
     def _allowed(self, query: dict) -> bool:
         return not self.args.key or query.get("key", [""])[0] == self.args.key
 
@@ -569,6 +613,9 @@ class Server:
                 headers[k.strip().lower()] = v.strip()
         url = urlsplit(target)
         query = parse_qs(url.query)
+        if not self._host_ok(headers):
+            await self._respond(writer, 403, b"unknown host name\n", "text/plain")
+            return
         if url.path == "/ws" and headers.get("upgrade", "").lower() == "websocket":
             if not self._allowed(query) or not self._origin_ok(headers):
                 await self._respond(writer, 403, b"forbidden\n", "text/plain")
@@ -590,8 +637,11 @@ class Server:
     @staticmethod
     async def _respond(writer, status: int, body: bytes, ctype: str):
         reason = {200: "OK", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed"}[status]
+        # No framing: another site must not overlay the page invisibly and get its visitors to press
+        # Control (clickjacking).
         writer.write(f"HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {len(body)}\r\n"
-                     f"Cache-Control: no-store\r\nConnection: close\r\n\r\n".encode() + body)
+                     f"Cache-Control: no-store\r\nContent-Security-Policy: frame-ancestors 'none'\r\n"
+                     f"X-Frame-Options: DENY\r\nConnection: close\r\n\r\n".encode() + body)
         try:
             await writer.drain()
         finally:
@@ -670,6 +720,9 @@ def main(argv=None):
     p.add_argument("--key", default=os.environ.get("RAMMPUI_STREAM_KEY", ""),
                    help="require ?key=<this> in the address (default none: anyone on the network)")
     p.add_argument("--max-viewers", type=int, default=4)
+    p.add_argument("--allow-host", action="append", default=[], metavar="NAME",
+                   help="also answer to this host name (default: IP addresses, localhost, this machine's "
+                        "hostname and hostname.local)")
     p.add_argument("--allow-origin", action="append", default=[], metavar="ORIGIN",
                    help="also accept the signalling WebSocket from this page origin (e.g. https://panel.local); "
                         "by default only this server's own viewer page may connect")
