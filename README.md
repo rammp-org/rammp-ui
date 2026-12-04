@@ -645,7 +645,7 @@ Then, with RammpUI running (on the desktop, or in the bare X session):
   - `--key <k>`, so viewers must open `http://<jetson>:8080/?key=<k>`;
   - `--max-viewers` (4);
   - `--display` (default `$DISPLAY`, else `:0`).
-- **Network.** Viewers must be on the robot's network: no STUN or TURN is set up, and the WebRTC media goes over UDP between the two. A browser's ordinary `http://` page is enough, since receiving WebRTC doesn't need HTTPS.
+- **Network.** Viewers must be on the robot's network: no STUN or TURN is set up, and the WebRTC media goes over UDP between the two. A browser's ordinary `http://` page is enough, since receiving WebRTC doesn't need HTTPS. The browser must allow WebRTC's direct UDP: Vivaldi and Brave can block it in their privacy settings (the page then says the video could not connect), so use Chrome, Edge, Safari or Firefox, or allow WebRTC for the page.
 - **Off the Jetson,** it falls back to software H.264 (`x264enc`, then `openh264enc`). `Scripts/UIStream/test/run.sh` tests the whole thing without a Jetson: it runs a stand-in app on Xvfb, with headless Chromium viewers checking the picture, control, handover and stop/start.
 
 ## License

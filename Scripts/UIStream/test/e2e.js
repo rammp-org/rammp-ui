@@ -254,6 +254,17 @@ const status = (page) => page.textContent('#status');
   const page = await get({});
   check('the page cannot be framed', page && /frame-ancestors 'none'/.test(page.headers['content-security-policy'] || '') && page.headers['x-frame-options'] === 'DENY');
 
+  // A browser that blocks WebRTC's direct UDP (as Vivaldi's and Brave's privacy settings can) is
+  // told why the video can't connect, and the message stays while the page retries.
+  const blocked = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'] });
+  const g = await blocked.newPage(); await g.goto(URL);
+  const told = await g.waitForFunction(() => /could not connect/.test(document.getElementById('status').textContent) &&
+    /WebRTC/.test(document.getElementById('note').textContent), null, { timeout: 40000 }).then(() => true, () => false);
+  check('a browser that blocks WebRTC UDP is told why the video cannot connect', told, await g.textContent('#status'));
+  await sleep(2500);
+  check('and still is while it retries', /could not connect/.test(await g.textContent('#status')), await g.textContent('#status'));
+  await blocked.close();
+
   // 8. Everyone leaves: the pipeline stops; a new viewer starts it again.
   await a.close(); await sleep(7000);
   const slog = fs.readFileSync(STREAMLOG, 'utf8');

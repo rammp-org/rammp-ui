@@ -778,7 +778,7 @@ class Server:
             # viewer slot (and keep the capture running) for nothing.
             if vid in s.viewers and not viewer.connected:
                 log.warning("viewer %s never connected within %g s; dropping it", vid, self.args.connect_timeout)
-                send({"type": "error", "message": "the video connection did not come up; reconnecting"})
+                send({"type": "error", "message": "The video could not connect. Check this device is on the robot's network, and that the browser allows WebRTC (Vivaldi and Brave can block it)"})
                 close()
         timer = loop.call_later(self.args.connect_timeout, give_up)
         send({"type": "hello", "id": vid, "control_allowed": bool(self.args.control and s.x.can_inject),

@@ -111,7 +111,10 @@ async function answer(sdp) {
   pc.onconnectionstatechange = () => {
     if (pc.connectionState === "connected") { retry = 0; showNote(""); describe(); }
     else if (pc.connectionState === "failed") {
-      setStatus("Connection failed"); showNote("Connection failed — is this device on the robot's network?");
+      // Kept on screen while it reconnects. The usual causes: not on the robot's network, or a
+      // browser that blocks WebRTC's direct UDP (Vivaldi's and Brave's privacy settings can).
+      lastError = "The video could not connect. Check this device is on the robot's network, and that the browser allows WebRTC (Vivaldi and Brave can block it)";
+      setStatus(lastError); showNote(lastError);
       // Closing the socket lets the server let go of any control at once, and reconnects.
       if (ws) ws.close();
     }
