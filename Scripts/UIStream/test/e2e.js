@@ -181,12 +181,29 @@ const status = (page) => page.textContent('#status');
       Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==', 'Sec-WebSocket-Version': '13' } });
     req.on('upgrade', (_r, sock) => { let buf = Buffer.alloc(0);
       sock.on('data', d => { buf = Buffer.concat([buf, d]);
-        while (buf.length >= 2) { let n = buf[1] & 127, o = 2; if (n === 126) { n = buf.readUInt16BE(2); o = 4; } if (buf.length < o + n) break;
+        while (buf.length >= 2) { let n = buf[1] & 127, o = 2; if (n === 126) { if (buf.length < 4) break; n = buf.readUInt16BE(2); o = 4; } if (buf.length < o + n) break;
           if ((buf[0] & 15) === 1) msgs.push(JSON.parse(buf.slice(o, o + n).toString()).type); buf = buf.slice(o + n); } });
       sock.on('close', () => res(msgs)); });
     req.on('error', () => res(msgs)); req.end();
   });
   check('and is told why before its socket closes', why.includes('error'), why.join(','));
+
+  // A viewer that keeps asking but never reads what it is sent is dropped, not buffered for.
+  const flooded = await new Promise(res => {
+    const sock = net.connect(+u.port, u.hostname, () => {
+      sock.write(`GET /ws${u.search} HTTP/1.1\r\nHost: ${u.host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n` +
+        'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n');
+      sock.pause();  // never read a byte
+      const ask = Buffer.from(JSON.stringify({ type: 'control', want: true }));
+      const frame = Buffer.concat([Buffer.from([0x81, 0x80 | ask.length, 0, 0, 0, 0]), ask]);
+      let n = 0;
+      const pump = () => { if (sock.destroyed) return; for (let i = 0; i < 200; i++) sock.write(frame); if (++n < 400) setTimeout(pump, 5); };
+      setTimeout(pump, 100);
+    });
+    sock.on('close', () => res(true)); sock.on('error', () => res(true));
+    setTimeout(() => { sock.destroy(); res(false); }, 25000);
+  });
+  check('a viewer that never reads is dropped', flooded);
 
   // DNS rebinding and framing: a name this machine does not answer to is refused, page and socket
   // alike, even with a matching Origin; the page may not be framed.

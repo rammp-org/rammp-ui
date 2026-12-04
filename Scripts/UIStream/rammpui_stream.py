@@ -507,6 +507,8 @@ class Streamer:
 
 MAX_MESSAGE = 1 << 20     # bytes in one WebSocket message, however it is fragmented
 MAX_FRAGMENTS = 64
+MAX_PENDING = 64          # messages waiting to go to one viewer: more, and it is not reading
+WRITE_TIMEOUT = 5.0       # seconds one write may wait for a viewer to take it
 
 
 class WebSocket:
@@ -515,6 +517,7 @@ class WebSocket:
     def __init__(self, reader, writer):
         self.reader, self.writer = reader, writer
         self.closed = False
+        self.pending = 0  # sends scheduled and not yet written
         self._lock = asyncio.Lock()
 
     async def recv(self) -> str | None:
@@ -567,9 +570,16 @@ class WebSocket:
                                      bytes([126]) + struct.pack("!H", n) if n < 1 << 16 else
                                      bytes([127]) + struct.pack("!Q", n))
         async with self._lock:
+            if self.closed:
+                return
             try:
                 self.writer.write(head + payload)
-                await self.writer.drain()
+                await asyncio.wait_for(self.writer.drain(), WRITE_TIMEOUT)
+            except asyncio.TimeoutError:
+                # It stopped reading: drop it, rather than buffer for it without end.
+                log.warning("a viewer stopped reading its signalling socket; dropping it")
+                self.closed = True
+                self.writer.close()
             except (ConnectionError, RuntimeError):
                 self.closed = True
 
@@ -688,8 +698,27 @@ class Server:
         vid = secrets.token_hex(4)
 
         def send(msg: dict):
-            # From any thread: the GStreamer callbacks run on its threads.
-            asyncio.run_coroutine_threadsafe(ws.send(json.dumps(msg)), loop)
+            # From any thread: the GStreamer callbacks run on its threads. Bounded: a viewer that does
+            # not read what it is sent (while it keeps asking for more) is dropped, not buffered for.
+            text = json.dumps(msg)
+
+            def schedule():
+                if ws.closed:
+                    return
+                if ws.pending >= MAX_PENDING:
+                    log.warning("viewer %s is not reading its signalling socket; dropping it", vid)
+                    ws.closed = True
+                    writer.close()
+                    return
+                ws.pending += 1
+
+                async def go():
+                    try:
+                        await ws.send(text)
+                    finally:
+                        ws.pending -= 1
+                loop.create_task(go())
+            loop.call_soon_threadsafe(schedule)
 
         peer = writer.get_extra_info("peername")
         log.info("viewer %s joined from %s", vid, peer[0] if peer else "?")
