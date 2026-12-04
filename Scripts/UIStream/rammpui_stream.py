@@ -518,6 +518,7 @@ class Streamer:
 
 # ── HTTP + WebSocket (standard library only) ────────────────────────────────
 
+KEY_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
 MAX_MESSAGE = 1 << 20     # bytes in one WebSocket message, however it is fragmented
 MAX_FRAGMENTS = 64
 MAX_PENDING = 64          # messages waiting to go to one viewer: more, and it is not reading
@@ -833,6 +834,10 @@ def main(argv=None):
     args = p.parse_args(argv)
     if not 0 < args.scale <= 1:
         p.error("--scale must be in (0, 1]")
+    # The key goes in the address as typed: a "+", "&", "#" or "%" in it would be decoded (or cut
+    # off) on the way, and the key that arrived would never match.
+    if set(args.key) - KEY_CHARS:
+        p.error("--key may only use letters, digits and - . _ ~ (it goes in the page's address as it is)")
 
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")

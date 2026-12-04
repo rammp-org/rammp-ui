@@ -51,6 +51,7 @@ function describe() {
 }
 function setControl(active) {
   controlling = active;
+  if (!active) { down = false; pendingMove = null; }  // the streamer has let go of the button
   controlBtn.setAttribute("aria-pressed", String(active));
   stage.classList.toggle("control", active);
   if (pc && pc.connectionState === "connected") describe();
@@ -150,6 +151,9 @@ const up = (e) => {
 };
 video.addEventListener("pointerup", up);
 video.addEventListener("pointercancel", up);
+// Capture can go without a pointerup (the browser or the OS takes the pointer away): let go then
+// too, rather than leave the button held on the robot.
+video.addEventListener("lostpointercapture", up);
 video.addEventListener("contextmenu", (e) => controlling && e.preventDefault());
 
 connect();

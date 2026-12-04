@@ -77,6 +77,15 @@ const status = (page) => page.textContent('#status');
   const [, dx, dy] = lastDrag ? lastDrag.split(' ').map(Number) : [0, -1, -1];
   check('and ends where the drag ended', Math.abs(dx - 863) <= 4 && Math.abs(dy - 1343) <= 4, `${dx},${dy} (want 863,1343)`);
 
+  // The page losing pointer capture mid-drag, with no pointerup: the button is let go.
+  p = await pagePoint(a, 0.6, 0.6); await a.mouse.move(p.px, p.py); await a.mouse.down(); await a.mouse.move(p.px + 3, p.py + 3); await sleep(300);
+  before = appLines().length;
+  await a.evaluate(() => { const v = document.getElementById('video'); for (const id of [1, 0]) if (v.hasPointerCapture(id)) v.releasePointerCapture(id); });
+  await a.mouse.move(p.px + 5, p.py + 5);  // the browser delivers lostpointercapture before the next pointer event
+  await sleep(800);
+  check('losing pointer capture mid-drag lets go of the button', appLines().slice(before).some(l => l.startsWith('release')), appLines().slice(before).join(' | ') || 'nothing');
+  await a.mouse.up(); await sleep(300);
+
   // 4. A second viewer: both watch; B takes control from A.
   const b = await viewer(browser, 400, 400);
   check('viewer B receives the stream too', near(await colourAt(b, 0.75, 0.25), [0, 176, 0]));
