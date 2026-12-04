@@ -10,8 +10,19 @@
 # Needs: xvfb, python3-gi + python3-tk, GStreamer (plugins good/bad/ugly, nice), node + playwright.
 set -u
 HERE=$(dirname "$(readlink -f "$0")"); PY=${PYTHON:-python3}
-D=${TEST_DISPLAY:-:99}; T=$(mktemp -d)
-Xvfb $D -screen 0 1080x1920x24 -nolisten tcp > $T/xvfb.log 2>&1 & XV=$!
+T=$(mktemp -d)
+# A display of its own, so the test's taps can never land in someone's real session: Xvfb picks a
+# free number (or TEST_DISPLAY, refused if something already has it).
+if [ -n "${TEST_DISPLAY:-}" ]; then
+    D=$TEST_DISPLAY
+    [ -e "/tmp/.X11-unix/X${D#:}" ] && { echo "display $D is already in use"; exit 2; }
+    Xvfb $D -screen 0 1080x1920x24 -nolisten tcp > $T/xvfb.log 2>&1 & XV=$!
+else
+    Xvfb -displayfd 3 -screen 0 1080x1920x24 -nolisten tcp 3> $T/display > $T/xvfb.log 2>&1 & XV=$!
+    for _ in $(seq 50); do [ -s $T/display ] && break; sleep 0.1; done
+    [ -s $T/display ] || { echo "Xvfb did not start"; cat $T/xvfb.log; exit 2; }
+    D=:$(tr -d '[:space:]' < $T/display)
+fi
 sleep 1.5
 DISPLAY=$D $PY "$HERE/testapp.py" 1080 1920 > $T/app.log 2>&1 & APP=$!
 sleep 1.5
