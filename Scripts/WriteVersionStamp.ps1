@@ -28,6 +28,9 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
+# An absolute path: [IO.File] below resolves a relative one against the process's directory, which
+# need not be PowerShell's current location.
+$ProjectRoot = (Resolve-Path -LiteralPath $ProjectRoot).ProviderPath
 $stamp = Join-Path $ProjectRoot "Intermediate\RammpUIVersion.txt"
 
 # The same command, checks and fallback as GitDescribe in RammpUI.Build.cs, read as UTF-8 as it
