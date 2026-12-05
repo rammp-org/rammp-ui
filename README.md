@@ -620,7 +620,7 @@ UE's Pixel Streaming does not build for Linux arm64. Pixel Streaming 2's WebRTC 
 
 - **What it does.** It captures the X display RammpUI runs on (`ximagesrc`) and encodes it with the Jetson's hardware H.264 encoder (`nvv4l2h264enc`, through the VIC and NVENC rather than the CPU). Each viewer gets the stream over its own WebRTC connection (`webrtcbin`), all sharing one capture and one encode.
 - **Viewing.** Open `http://<jetson>:8080/` in a browser on a phone, tablet or laptop on the same network. The picture fits the window. ⛶ goes full screen.
-- **Control (optional).** **Control** in the page lets that viewer's taps and drags drive the UI, replayed on the X display as a mouse. One viewer has control at a time: taking it takes it from whoever had it, and they're told. `--no-control` makes the stream view-only. Multi-touch gestures (pinch) aren't sent; a tap is a click, a drag a drag.
+- **Control (optional).** **Control** in the page lets that viewer's taps and drags drive the UI, replayed on the X display as a mouse. One viewer has control at a time: taking it takes it from whoever had it, and they're told. `--no-control` makes the stream view-only. A tap is a click and a drag a drag. A mouse wheel, a trackpad's scroll or a two-finger drag on a touchscreen scrolls, sent as wheel steps, so Settings and other lists scroll from the viewer. Pinch isn't sent.
 - **Load.** The capture and encoder run only while someone watches, and stop 5 s after the last viewer leaves.
 - **On the Jetson's own screen.** Settings > Connections has a "UI stream (browsers)" row: whether the streamer is running, the address to open, and each browser watching (its address, whether it has control, for how long). RammpUI reads these from the streamer's `/status`, which it serves to the Jetson itself only. If the streamer runs on another port, set `ramms.UIStream.Port` to match.
 
@@ -647,7 +647,7 @@ Then, with RammpUI running (on the desktop, or in the bare X session):
   - `--max-viewers` (4);
   - `--display` (default `$DISPLAY`, else `:0`).
 - **Network.** Viewers must be on the robot's network: no STUN or TURN is set up, and the WebRTC media goes over UDP between the two. A browser's ordinary `http://` page is enough, since receiving WebRTC doesn't need HTTPS. The browser must allow WebRTC's direct UDP: Vivaldi and Brave can block it in their privacy settings (the page then says the video could not connect), so use Chrome, Edge, Safari or Firefox, or allow WebRTC for the page.
-- **Off the Jetson,** it falls back to software H.264 (`x264enc`, then `openh264enc`). `Scripts/UIStream/test/run.sh` tests the whole thing without a Jetson: it runs a stand-in app on Xvfb, with headless Chromium viewers checking the picture, control, handover and stop/start.
+- **Off the Jetson,** it falls back to software H.264 (`x264enc`, then `openh264enc`). `Scripts/UIStream/test/run.sh` tests the whole thing without a Jetson: it runs a stand-in app on Xvfb, with headless Chromium viewers checking the picture, control (taps, drags, wheel and two-finger scrolls), handover and stop/start. On the Jetson itself, `Scripts/UIStream/test/viewer.py` is a viewer without a browser: it receives and decodes the stream, can record it, and can take control and run a script of taps, drags and scrolls.
 
 ## License
 

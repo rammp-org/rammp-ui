@@ -113,6 +113,24 @@ class XDisplay:
             self.button_down = False
         self._x11.XFlush(self._dpy)
 
+    MAX_WHEEL_STEPS = 20  # in one message: a burst bigger than this is a bad client, not a scroll
+
+    def wheel(self, steps: int, x: float, y: float, region: tuple[int, int, int, int]):
+        """Scroll at x, y (0..1 of the streamed region): `steps` clicks of the wheel, down (the
+        content moves up) for positive, up for negative -- X buttons 5 and 4, as a mouse wheel sends
+        them. Lists and panels scroll this way, whatever a drag does to what is under it."""
+        if not self._xtst or not steps:
+            return
+        rx, ry, rw, rh = region
+        px = rx + int(round(min(max(x, 0.0), 1.0) * (rw - 1)))
+        py = ry + int(round(min(max(y, 0.0), 1.0) * (rh - 1)))
+        self._xtst.XTestFakeMotionEvent(self._dpy, -1, px, py, 0)
+        button = 5 if steps > 0 else 4
+        for _ in range(min(abs(int(steps)), self.MAX_WHEEL_STEPS)):
+            self._xtst.XTestFakeButtonEvent(self._dpy, button, 1, 0)
+            self._xtst.XTestFakeButtonEvent(self._dpy, button, 0, 0)
+        self._x11.XFlush(self._dpy)
+
     def release(self):
         """Let go of a held button (a controller that left, or lost control, mid-drag)."""
         if self._xtst and self.button_down:
@@ -461,7 +479,10 @@ class Streamer:
             return
         try:
             ev = json.loads(text)
-            self.x.pointer(ev["t"], float(ev["x"]), float(ev["y"]), self.region)
+            if ev["t"] == "w":
+                self.x.wheel(int(ev["n"]), float(ev["x"]), float(ev["y"]), self.region)
+            else:
+                self.x.pointer(ev["t"], float(ev["x"]), float(ev["y"]), self.region)
         except (ValueError, KeyError, TypeError) as exc:
             log.debug("bad input from %s: %s", viewer_id, exc)
 
