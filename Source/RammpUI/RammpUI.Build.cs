@@ -22,8 +22,8 @@ public class RammpUI : ModuleRules
 		PrivateDefinitions.Add("RAMMPUI_VERSION=\"" + GitDescribe(ProjectDir) + "\"");
 
 		// UBT reuses its makefile while no source or rules file changed, and would keep an old version
-		// through any number of commits. These are the files a commit, checkout or tag moves, so listing
-		// them reruns these rules (and rebuilds this small module) exactly when the version changes.
+		// through any number of commits. These are the files a commit, checkout or fetch moves, so listing
+		// them reruns these rules (and rebuilds this small module) when the version changes.
 		string GitDir = Path.Combine(ProjectDir, ".git");
 		if (Directory.Exists(GitDir))
 		{
@@ -44,7 +44,7 @@ public class RammpUI : ModuleRules
 			catch (Exception)
 			{
 			}
-			foreach (string Name in new string[] { "packed-refs", "ORIG_HEAD" })
+			foreach (string Name in new string[] { "packed-refs", "ORIG_HEAD", "FETCH_HEAD" })
 			{
 				string File_ = Path.Combine(GitDir, Name);
 				if (File.Exists(File_))
@@ -52,6 +52,15 @@ public class RammpUI : ModuleRules
 					ExternalDependencies.Add(File_);
 				}
 			}
+		}
+
+		// A tag made here (`git tag`) moves none of those: it only adds a file of its own. The packaging
+		// scripts run Scripts/WriteVersionStamp.ps1 first, which writes `git describe` to this file
+		// whenever it changes, so a build after tagging has the tag.
+		string VersionStamp = Path.Combine(ProjectDir, "Intermediate", "RammpUIVersion.txt");
+		if (File.Exists(VersionStamp))
+		{
+			ExternalDependencies.Add(VersionStamp);
 		}
 	}
 
