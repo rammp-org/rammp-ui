@@ -13,7 +13,7 @@ same interfaces the robot uses: RMSS for the cameras, and Remote Control
 Neither needs ROS. A bag's `.db3` or `.mcap` files are read directly.
 
 ```bash
-pip install -e 'path/to/ramms-tools[bag]'      # [bag]: compressed images, MCAP chunks, mount YAML
+pip install 'ramms-tools[bag] @ git+https://github.com/rammp-org/ramms-tools.git'   # [bag]: compressed images, MCAP chunks, mount YAML
 ```
 
 ## Playing a bag

@@ -146,7 +146,7 @@ Open `RammpUI.uproject`, let it build, and press **Play** on `Map_UI`. To see it
 real data:
 
 ```bash
-pip install -e 'path/to/ramms-tools[bag]'
+pip install 'ramms-tools[bag] @ git+https://github.com/rammp-org/ramms-tools.git'
 ramms-bag play path/to/bag
 ```
 
