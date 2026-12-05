@@ -97,8 +97,9 @@ and detections with `ramms-bag`.</sub>
 **For the robot**
 - **Remote Control** (HTTP 30010, WebSocket 30020): the `RCP_RammsBridge` preset's
   functions (`UpdatePanel`, `UpdateDetectedObjects`, `OpenCameraFeed`,
-  `CloseCameraFeed`, `PollUIEvents`), with UI events coming back. A package allows
-  only those functions.
+  `CloseCameraFeed`, `PollUIEvents`), with UI events coming back, and the robot
+  model's joint targets. A package allows only the functions listed in
+  `Config/DefaultRemoteControl.ini`.
 - **RMSS** (TCP 30030): camera frames as raw, LZ4, JPEG or PNG. Each frame carries
   its intrinsics, lens model and pose, so a new camera shows up without changes to
   the app.

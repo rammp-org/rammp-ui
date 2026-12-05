@@ -32,12 +32,13 @@ git clone --recurse-submodules git@github.com:rammp-org/rammp-ui.git
 cd rammp-ui
 ```
 
-Without SSH keys for GitHub, have git use HTTPS for the submodules, which are all
-public, then update them:
+Without SSH keys for GitHub, clone over HTTPS instead, and have git use HTTPS for the
+submodules too (they are all public):
 
 ```bash
 git config --global url."https://github.com/".insteadOf git@github.com:
-git submodule update --init --recursive
+git clone --recurse-submodules https://github.com/rammp-org/rammp-ui.git
+cd rammp-ui
 ```
 
 The plugins are submodules pinned to a commit. After pulling, run
@@ -92,8 +93,11 @@ configuration:
 .\Scripts\BuildWindowsX86_64.ps1 -Config Shipping
 ```
 
-Run `Packaged\Windows\RammpUI.exe`. Add `-windowed -ResX=540 -ResY=960` to get a
-portrait window on a desktop.
+Run `RammpUI.exe` in the package: `Packaged\Windows\RammpUI.exe` with the default
+`-ArchiveDir`. (UAT archives into a folder named for the platform. When `-ArchiveDir`
+is already that folder, as the defaults are, the package is directly in it; given
+another folder, look for a `Windows` folder inside.) Add
+`-windowed -ResX=540 -ResY=960` to get a portrait window on a desktop.
 
 ### Linux arm64 (Jetson)
 
@@ -162,13 +166,15 @@ four packages: Development and Shipping, for the Jetson and Windows.
    git tag v0.4.0 && git push origin v0.4.0
    ```
 
-2. **Build all four** (the version stamp picks up the new tag):
+2. **Build all four** (the version stamp picks up the new tag). Each script writes to
+   the same folder every time, so zip each package (step 3) before the next build of
+   that platform replaces it:
 
    ```powershell
-   foreach ($c in "Development", "Shipping") {
-       .\Scripts\BuildLinuxArm64.ps1 -Config $c -ArchiveDir "Packaged\LinuxArm64-$c"
-       .\Scripts\BuildWindowsX86_64.ps1 -Config $c -ArchiveDir "Packaged\Windows-$c"
-   }
+   .\Scripts\BuildLinuxArm64.ps1 -Config Shipping        # then zip Packaged\LinuxArm64
+   .\Scripts\BuildWindowsX86_64.ps1 -Config Shipping     # then zip Packaged\Windows
+   .\Scripts\BuildLinuxArm64.ps1                         # Development; zip
+   .\Scripts\BuildWindowsX86_64.ps1                      # zip
    ```
 
    Check that Settings › About in each says the new tag.
