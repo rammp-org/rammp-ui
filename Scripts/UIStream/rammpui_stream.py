@@ -19,7 +19,7 @@ data channel and is replayed on the X display with XTest, as a mouse: a tap is a
 drag. Nobody else's input is applied.
 
 Run on the Jetson next to RammpUI with rammpui-stream.sh (it sets DISPLAY / XAUTHORITY; the rammp-ui
-README has the setup: Linux ARM64, streaming the UI to other devices), then open
+doc/jetson.md has the setup: Streaming the UI to other devices), then open
 http://<jetson>:8080/ on a phone, tablet or laptop on the same network.
 """
 
@@ -925,7 +925,7 @@ def main(argv=None):
     Gst.init(None)
     missing = [e for e in ("ximagesrc", "webrtcbin", "rtph264pay", "h264parse", "nicesrc") if not Gst.ElementFactory.find(e)]
     if missing:
-        sys.exit(f"missing GStreamer elements: {', '.join(missing)} -- see README.md for the packages")
+        sys.exit(f"missing GStreamer elements: {', '.join(missing)} -- see doc/jetson.md for the packages")
     xdisplay = XDisplay(args.display)
 
     async def run():
