@@ -242,9 +242,12 @@ Jetson itself. It:
 - runs a script of steps: `control`, `tap X Y`, `drag X0 Y0 X1 Y1 [S]`, `scroll X Y N`,
   `snap FILE.png` and `wait S`.
 
-That makes it a remote hand and camera for a running app:
+That makes it a remote hand and camera for a running app. Packages leave
+`UIStream/test` out, so copy it to the Jetson first:
 
 ```bash
+scp Scripts/UIStream/test/viewer.py jetson:~      # from the repository root
+ssh jetson
 python3 viewer.py --seconds 30 --record run.mp4 \
     --script "wait 2; control; tap 0.9565 0.0193; wait 2; snap settings.png; scroll 0.5 0.6 10; snap scrolled.png; release"
 ```
