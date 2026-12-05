@@ -151,6 +151,15 @@ FRammpUIStreamLink::~FRammpUIStreamLink()
 
 bool FRammpUIStreamLink::Listen()
 {
+	// One RammpUI per port. The listener is reusable, so a RammpUI restarted moments after the last
+	// one still binds through the old connections' TIME_WAIT -- but on Linux and macOS UE's reuse is
+	// SO_REUSEPORT as well, which would let a second RammpUI bind the same port without an error and
+	// share the streamer's connections with the first. So: is one listening already?
+	if (IsPortTaken())
+	{
+		UE_LOG(LogRammpUIStream, Warning, TEXT("UI stream link: another RammpUI is already streaming on 127.0.0.1:%d; the UI streamer cannot capture this one (-RammpUIStreamPort=<another> to run both)"), Port);
+		return false;
+	}
 	// Loopback only: the frames and the input are for the streamer on this machine, which serves
 	// the network itself (with its own key and host checks).
 	Listener = FTcpSocketBuilder(TEXT("RammpUIStreamListener"))
@@ -166,6 +175,23 @@ bool FRammpUIStreamLink::Listen()
 	}
 	UE_LOG(LogRammpUIStream, Log, TEXT("UI stream link listening on 127.0.0.1:%d"), Port);
 	return true;
+}
+
+bool FRammpUIStreamLink::IsPortTaken() const
+{
+	ISocketSubsystem* Sockets = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM);
+	FSocket*		  Probe = FTcpSocketBuilder(TEXT("RammpUIStreamProbe")).AsNonBlocking().Build();
+	if (!Probe)
+	{
+		return false;
+	}
+	// Non-blocking, with a short wait: on Windows a refused connection can take seconds to say so.
+	Probe->Connect(*FIPv4Endpoint(FIPv4Address(127, 0, 0, 1), Port).ToInternetAddr());
+	Probe->Wait(ESocketWaitConditions::WaitForWrite, FTimespan::FromMilliseconds(250));
+	const bool bTaken = Probe->GetConnectionState() == SCS_Connected;
+	Probe->Close();
+	Sockets->DestroySocket(Probe);
+	return bTaken;
 }
 
 void FRammpUIStreamLink::Shutdown()
@@ -226,8 +252,10 @@ bool FRammpUIStreamLink::TickGame(float DeltaSeconds)
 	Capture->SetTargetWindow(GameWindow.Get());
 	Input->Tick(GameWindow);
 
-	FIntPoint Size = FIntPoint::ZeroValue;
-	if (GameWindow)
+	// The size the frames are: the game window's back buffer, as Slate last presented it (pixels,
+	// which on a high-DPI display is not the viewport's size), else the viewport's until it has.
+	FIntPoint Size = Capture->GetBackBufferSize();
+	if (Size == FIntPoint::ZeroValue && GameWindow)
 	{
 		const FVector2D ViewportSize = GameWindow->GetViewportSize();
 		Size = FIntPoint(FMath::RoundToInt(ViewportSize.X), FMath::RoundToInt(ViewportSize.Y));
@@ -335,13 +363,13 @@ void FRammpUIStreamLink::ReceiveLoop()
 
 void FRammpUIStreamLink::Accept()
 {
-	bool bHasCurrent = false;
+	TSharedPtr<FConnection, ESPMode::ThreadSafe> Existing;
 	{
 		FScopeLock Lock(&Mutex);
-		bHasCurrent = Current.IsValid();
+		Existing = Current;
 	}
 	bool bPending = false;
-	if (!Listener->WaitForPendingConnection(bPending, bHasCurrent ? FTimespan::Zero() : FTimespan::FromMilliseconds(100)) || !bPending)
+	if (!Listener->WaitForPendingConnection(bPending, Existing ? FTimespan::Zero() : FTimespan::FromMilliseconds(100)) || !bPending)
 	{
 		return;
 	}
@@ -350,36 +378,55 @@ void FRammpUIStreamLink::Accept()
 	{
 		return;
 	}
-	Socket->SetNoDelay(true);
-	int32 SendBufferSize = 0;
-	Socket->SetSendBufferSize(16 * 1024 * 1024, SendBufferSize);
-
 	TSharedPtr<FConnection, ESPMode::ThreadSafe> Conn = MakeShared<FConnection, ESPMode::ThreadSafe>();
 	Conn->Socket = Socket;
 	TSharedRef<FInternetAddr> Peer = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM)->CreateInternetAddr();
 	Socket->GetPeerAddress(*Peer);
 	Conn->Peer = Peer->ToString(true);
 
-	TSharedPtr<FConnection, ESPMode::ThreadSafe> Old;
+	if (Existing)
 	{
-		FScopeLock Lock(&Mutex);
-		Old = MoveTemp(Current);
-		Current = Conn;
-		PendingFrame.Reset();
+		// One streamer at a time, and the first keeps it: two that took the link from each other
+		// would each reconnect and take it back, and both sets of viewers would stall every second. A
+		// streamer that has gone has closed its connection (loopback: at once), so a restarted one
+		// gets in. The newcomer is told why, and closed.
+		const TSharedRef<FJsonObject> Refusal = MakeShared<FJsonObject>();
+		Refusal->SetNumberField(TEXT("version"), RammpUIStream::Version);
+		Refusal->SetStringField(TEXT("error"), FString::Printf(TEXT("RammpUI already has a UI streamer (from %s)"), *Existing->Peer));
+		FString							Json;
+		const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&Json);
+		FJsonSerializer::Serialize(Refusal, Writer);
+		const FTCHARToUTF8 Utf8(*Json);
+		SendMessage(*Socket, RammpUIStream::EMessage::Info, reinterpret_cast<const uint8*>(Utf8.Get()), Utf8.Length());
+		Socket->Shutdown(ESocketShutdownMode::ReadWrite);
+		if (!bLoggedRefusal)
+		{
+			UE_LOG(LogRammpUIStream, Warning, TEXT("UI streamer from %s refused: %s is connected (logged once while it is)"), *Conn->Peer, *Existing->Peer);
+			bLoggedRefusal = true;
+		}
+		return; // Conn closes the socket as it goes
 	}
-	if (Old)
-	{
-		Old->Socket->Shutdown(ESocketShutdownMode::ReadWrite);
-		UE_LOG(LogRammpUIStream, Log, TEXT("UI streamer %s replaced by %s"), *Old->Peer, *Conn->Peer);
-	}
-	else
-	{
-		UE_LOG(LogRammpUIStream, Log, TEXT("UI streamer connected from %s"), *Conn->Peer);
-	}
-	// It starts the capture itself when someone watches; until then, it only needs the size.
+
+	Socket->SetNoDelay(true);
+	int32 SendBufferSize = 0;
+	Socket->SetSendBufferSize(16 * 1024 * 1024, SendBufferSize);
+	// It starts the capture itself when someone watches; until then, it only needs the size -- which
+	// goes first, before any frame, from what was last known (the game thread sends it again if it changes).
 	Capture->Stop();
 	Input->Release();
+	{
+		FScopeLock Lock(&Mutex);
+		Current = Conn;
+		PendingFrame.Reset();
+		if (!LastInfo.IsEmpty())
+		{
+			PendingInfo = LastInfo;
+		}
+	}
+	bLoggedRefusal = false;
 	bInfoDirty = true;
+	SendWake->Trigger();
+	UE_LOG(LogRammpUIStream, Log, TEXT("UI streamer connected from %s"), *Conn->Peer);
 }
 
 bool FRammpUIStreamLink::HandleMessage(uint32 Type, const TArray<uint8>& Payload)
@@ -487,7 +534,10 @@ void FRammpUIStreamLink::SendLoop()
 		}
 		if (!bOk)
 		{
-			Failed = Conn; // the receiver sees it close and drops it
+			// Part of a message may have gone: the streamer would wait for the rest for good. Shut the
+			// connection down instead; the receiver sees it close and drops it, and the streamer reconnects.
+			Failed = Conn;
+			Conn->Socket->Shutdown(ESocketShutdownMode::ReadWrite);
 		}
 	}
 }

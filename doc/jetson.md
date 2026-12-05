@@ -211,6 +211,10 @@ the touchscreen's size, then the streamer:
   or any other.
 - The streamer waits for RammpUI if it starts first, and reconnects if RammpUI
   restarts.
+- One streamer per RammpUI. A second one is refused, and its log says so
+  (`RammpUI refused this streamer: RammpUI already has a UI streamer`); stop the
+  other, or give each RammpUI its own `-RammpUIStreamPort` and each streamer the
+  matching `--rammpui-port`.
 
 ## What the launch script does
 

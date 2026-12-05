@@ -116,6 +116,7 @@ void FRammpUIStreamCapture::Start(int32 Fps)
 	MinIntervalUs = static_cast<int64>(1e6 / Clamped);
 	if (!bCapturing.exchange(true))
 	{
+		++Epoch;
 		UE_LOG(LogRammpUIStreamCapture, Log, TEXT("capturing the game window, at most %d fps"), Clamped);
 	}
 }
@@ -124,6 +125,7 @@ void FRammpUIStreamCapture::Stop()
 {
 	if (bCapturing.exchange(false))
 	{
+		++Epoch;
 		UE_LOG(LogRammpUIStreamCapture, Log, TEXT("capture stopped"));
 	}
 }
@@ -131,15 +133,24 @@ void FRammpUIStreamCapture::Stop()
 void FRammpUIStreamCapture::OnBackBufferReady(SWindow& Window, ISlateViewportProvider& ViewportProvider)
 {
 	check(IsInRenderingThread());
+	if (TargetWindow.load() != &Window)
+	{
+		return; // another window (a dialog), or no game window yet: not what the streamer shows
+	}
+	if (FRHITexture* PresentedBuffer = ViewportProvider.GetBackBufferResource())
+	{
+		const FIntPoint Extent(PresentedBuffer->GetDesc().Extent);
+		BackBufferSize = (static_cast<uint64>(FMath::Max(Extent.X, 0)) << 32) | static_cast<uint32>(FMath::Max(Extent.Y, 0));
+	}
 	if (!bCapturing.load())
 	{
 		ResetSlots();
 		return;
 	}
-	const SWindow* Target = TargetWindow.load();
-	if (Target != nullptr && Target != &Window)
+	if (const uint32 CurrentEpoch = Epoch.load(); CurrentEpoch != SeenEpoch)
 	{
-		return; // another window (a dialog): not what the streamer shows
+		ResetSlots(); // a new capture: readbacks still in flight are the last one's, and so is the schedule
+		SeenEpoch = CurrentEpoch;
 	}
 
 	CollectReadbacks();
@@ -262,8 +273,7 @@ void FRammpUIStreamCapture::CollectReadbacks()
 		const uint32 Height = Slot->Size.Y;
 		const uint32 Stride = Width * 4;
 
-		FFrame Payload = MakeShared<TArray<uint8>, ESPMode::ThreadSafe>();
-		Payload->SetNumUninitialized(RammpUIStream::FrameHeaderSize + Stride * Height);
+		FFrame Payload = AcquirePayload(RammpUIStream::FrameHeaderSize + Stride * Height);
 		uint8* Out = Payload->GetData();
 		PutU32(Out + 0, Width);
 		PutU32(Out + 4, Height);
@@ -287,6 +297,38 @@ void FRammpUIStreamCapture::CollectReadbacks()
 		Slot->Readback->Unlock();
 		OnFrame(Payload);
 	}
+}
+
+FRammpUIStreamCapture::FFrame FRammpUIStreamCapture::AcquirePayload(int32 Bytes)
+{
+	// One the pool alone holds -- the link has sent it, or dropped it for a newer one -- is free.
+	for (const FFrame& Pooled : PayloadPool)
+	{
+		if (Pooled.GetSharedReferenceCount() == 1 && Pooled->Num() == Bytes)
+		{
+			return Pooled;
+		}
+	}
+	FFrame Fresh = MakeShared<TArray<uint8>, ESPMode::ThreadSafe>();
+	Fresh->SetNumUninitialized(Bytes);
+	// Kept for next time in place of one that is free (of another size) or, the pool full and none
+	// free, not kept at all.
+	if (PayloadPool.Num() < 4)
+	{
+		PayloadPool.Add(Fresh);
+	}
+	else
+	{
+		for (FFrame& Pooled : PayloadPool)
+		{
+			if (Pooled.GetSharedReferenceCount() == 1)
+			{
+				Pooled = Fresh;
+				break;
+			}
+		}
+	}
+	return Fresh;
 }
 
 void FRammpUIStreamCapture::ResetSlots()

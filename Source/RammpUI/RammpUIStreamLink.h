@@ -42,6 +42,8 @@ private:
 
 	explicit FRammpUIStreamLink(int32 InPort);
 	bool Listen();
+	/** Whether something already listens on Port (another RammpUI). */
+	bool IsPortTaken() const;
 	bool TickGame(float DeltaSeconds);
 
 	// Receiver thread.
@@ -68,11 +70,12 @@ private:
 	TSharedPtr<FConnection, ESPMode::ThreadSafe>   Current;
 	TSharedPtr<TArray<uint8>, ESPMode::ThreadSafe> PendingFrame;
 	TOptional<FString>							   PendingInfo;
-	FString										   LastInfo;
-	FEvent*										   SendWake = nullptr;
+	FString										   LastInfo;		   // sent first to each new streamer
+	FEvent*										   SendWake = nullptr; // wakes the sender (an FEvent: needs no lock)
 
 	std::atomic<bool>	bStopping{ false };
-	std::atomic<bool>	bInfoDirty{ false }; // a new streamer: tell it the size even if unchanged
+	std::atomic<bool>	bInfoDirty{ false };	// a new streamer: tell it the size even if unchanged
+	bool				bLoggedRefusal = false; // receiver thread: a second streamer's refusal, logged once
 	std::atomic<uint64> FramesSent{ 0 };
 	std::atomic<uint64> FramesDropped{ 0 };
 

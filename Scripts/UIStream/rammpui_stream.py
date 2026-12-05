@@ -204,8 +204,10 @@ class RammpUILink:
         self._generation = 0  # one per connection: a message goes only to the connection it was queued for
         self._outbox = collections.deque()  # (generation, message)
         self._fps = 0  # frames wanted at this rate; 0: none
-        self._appsrc = None
-        self._caps_size = None  # the size appsrc's caps say, as last written
+        self._held = False  # a press has been queued without its release (for the queue's bound)
+        self._next_caps = None  # the size gst_source wrote into the next appsrc's caps
+        self._feed = None  # (appsrc, the size its caps say): one value, so a rebuild never mixes them
+        self.on_resize = None  # called (width, height), on the link thread, when frames change size
         self._stop = threading.Event()
         threading.Thread(target=self._run, name="rammpui-link", daemon=True).start()
         threading.Thread(target=self._send_loop, name="rammpui-link-send", daemon=True).start()
@@ -218,7 +220,7 @@ class RammpUILink:
         # frame of another size. Live, timestamped as frames arrive. BGRx: RammpUI's BGRA8 with the
         # alpha ignored, as ximagesrc's.
         width, height = region[2], region[3]
-        self._caps_size = (width, height)
+        self._next_caps = (width, height)
         return (f"appsrc name=rammpui is-live=true do-timestamp=true format=time block=false "
                 f"caps=video/x-raw,format=BGRx,width={width},height={height},framerate={args.fps}/1")
 
@@ -230,24 +232,30 @@ class RammpUILink:
         with self._lock:
             self._fps = fps
             self._post_locked({"type": "start", "fps": fps})
-        self._appsrc = src  # last: _push uses _fps and _caps_size once it sees appsrc
+        self._feed = (src, self._next_caps)  # last, and as one value: _push takes both or neither
 
     def detach(self):
-        self._appsrc = None
+        self._feed = None
         with self._lock:
             self._fps = 0
             self._post_locked({"type": "stop"})
 
     def _push(self, pixels: bytes, width: int, height: int):
-        src = self._appsrc
-        if src is None:
+        feed = self._feed
+        if feed is None:
             return
-        if (width, height) != self._caps_size:
-            # The window changed size: the converter after appsrc scales it to the stream's size.
-            log.info("RammpUI's frames are now %dx%d", width, height)
-            self._caps_size = (width, height)
-            src.set_property("caps", Gst.Caps.from_string(
-                f"video/x-raw,format=BGRx,width={width},height={height},framerate={self._fps or 30}/1"))
+        src, size = feed
+        if (width, height) != size:
+            # Not the size this stream was built for (RammpUI came up after it, or its window changed):
+            # stretched to it, the picture would be distorted. No more frames into this pipeline; the
+            # streamer restarts the stream at the new size.
+            if self._feed is feed:
+                self._feed = None
+            self.width, self.height = width, height
+            log.info("RammpUI's frames are now %dx%d, not %dx%d", width, height, *size)
+            if self.on_resize:
+                self.on_resize(width, height)
+            return
         src.emit("push-buffer", Gst.Buffer.new_wrapped(pixels))
 
     # Input, as XDisplay's.
@@ -297,14 +305,28 @@ class RammpUILink:
     def _post_locked(self, msg: dict):
         if self._sock is None:
             return  # RammpUI is not there: nothing to tell it (frames are asked for again when it is)
-        if len(self._outbox) >= LINK_SEND_QUEUE:
-            # RammpUI is not reading: moves and wheel steps go first; the rest is always kept, so a
-            # press is never left without its release.
+        kind = msg["type"]
+        if kind in ("start", "stop"):
+            # Only the newest capture command matters: the last one queued is replaced, never added to.
+            for i in range(len(self._outbox) - 1, -1, -1):
+                if self._outbox[i][1]["type"] in ("start", "stop"):
+                    del self._outbox[i]
+                    break
+        elif len(self._outbox) >= LINK_SEND_QUEUE:
+            # RammpUI is not reading. Moves and wheel steps go first; then presses are refused, and a
+            # release is taken only for a press that went in -- so the queue stays bounded, and no press
+            # is ever left without its release.
             kept = [item for item in self._outbox if not self._droppable(item[1])]
             self._outbox.clear()
             self._outbox.extend(kept)
-            if self._droppable(msg) and len(self._outbox) >= LINK_SEND_QUEUE:
-                return
+            if len(self._outbox) >= LINK_SEND_QUEUE:
+                releases = kind == "release" or (kind == "pointer" and msg["t"] == "u")
+                if not (releases and self._held):
+                    return
+        if kind == "pointer" and msg["t"] == "d":
+            self._held = True
+        elif kind == "release" or (kind == "pointer" and msg["t"] == "u"):
+            self._held = False
         self._outbox.append((self._generation, msg))
         self._wake.notify()
 
@@ -328,7 +350,7 @@ class RammpUILink:
     # Reading, and keeping the link up.
 
     def _run(self):
-        waiting_logged = False
+        waiting_logged = refused_logged = False
         while not self._stop.is_set():
             try:
                 sock = socket.create_connection(("127.0.0.1", self.port), timeout=2)
@@ -349,14 +371,26 @@ class RammpUILink:
                     self._post_locked({"type": "start", "fps": self._fps})
             self.connected = True
             log.info("connected to %s", self.name)
+            retry_in = 1.0
             try:
                 self._read(sock)
+            except _Refused as exc:
+                # Another streamer has RammpUI's link: told once, and asked again less often.
+                if not refused_logged:
+                    log.warning("RammpUI refused this streamer: %s (asking again every 5 s)", exc)
+                    refused_logged = True
+                retry_in = 5.0
             except (OSError, ValueError) as exc:
                 if not self._stop.is_set():
                     log.warning("RammpUI's stream link: %s", exc)
+            except Exception:  # noqa: BLE001 -- whatever it was, the link thread must live on
+                log.exception("RammpUI's stream link failed")
+            else:
+                refused_logged = False
             with self._lock:
                 self._sock = None
                 self._outbox.clear()
+                self._held = False
             self.connected = False
             self.button_down = False
             try:
@@ -364,8 +398,9 @@ class RammpUILink:
             except OSError:
                 pass
             if not self._stop.is_set():
-                log.info("RammpUI's stream link closed; reconnecting")
-                self._stop.wait(1.0)
+                if retry_in == 1.0:
+                    log.info("RammpUI's stream link closed; reconnecting")
+                self._stop.wait(retry_in)
 
     def _read(self, sock):
         header = bytearray(LINK_HEADER.size)
@@ -403,11 +438,22 @@ class RammpUILink:
                 _recv_exactly(sock, payload)
                 if kind == LINK_INFO:
                     info = json.loads(payload)
-                    w, h = int(info.get("width", 0)), int(info.get("height", 0))
+                    if not isinstance(info, dict):
+                        raise ValueError(f"an INFO that is not an object: {info!r:.80}")
+                    if info.get("error"):
+                        raise _Refused(str(info["error"]))
+                    try:
+                        w, h = int(info.get("width") or 0), int(info.get("height") or 0)
+                    except (TypeError, ValueError):
+                        raise ValueError(f"an INFO whose size is not one: {info!r:.120}") from None
                     if 0 < w <= LINK_MAX_SIDE and 0 < h <= LINK_MAX_SIDE and (w, h) != (self.width, self.height):
                         log.info("RammpUI's window is %dx%d", w, h)
                         self.width, self.height = w, h
                 # Anything else: a newer RammpUI's message, ignored.
+
+
+class _Refused(Exception):
+    """RammpUI turned this streamer away (it has another): its reason."""
 
 
 def _recv_exactly(sock, buf: bytearray):
@@ -481,6 +527,8 @@ class Streamer:
         self.args = args
         self.screen = screen  # what is streamed and gets the input: a RammpUILink or an XDisplay
         self.loop = loop
+        if isinstance(screen, RammpUILink):
+            screen.on_resize = lambda w, h: loop.call_soon_threadsafe(self._restart_for_size, w, h)
         self.encoder = pick_encoder(args.encoder)
         self._size_outputs()
         self.pipeline: Gst.Pipeline | None = None
@@ -591,6 +639,16 @@ class Streamer:
         if not self.viewers and self.pipeline:
             self._teardown()
         return False
+
+    def _restart_for_size(self, width: int, height: int):
+        """RammpUI's frames changed size (asyncio thread): the stream is restarted at the new size. Every
+        viewer is closed and reconnects, its page told why, and the first back builds the new pipeline."""
+        log.info("restarting the stream at RammpUI's new size, %dx%d", width, height)
+        for v in list(self.viewers.values()):
+            v.send({"type": "error", "message": "RammpUI's window changed size; reconnecting"})
+            if v.close:
+                v.close()
+        GLib.idle_add(self._teardown)
 
     def force_keyframe(self):
         if self.enc:

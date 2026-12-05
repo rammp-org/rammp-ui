@@ -7,6 +7,8 @@
 #include "GenericPlatform/ICursor.h"
 #include "HAL/PlatformTime.h"
 #include "HAL/PlatformApplicationMisc.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 #include "Misc/ScopeLock.h"
 #include "Layout/WidgetPath.h"
 #include "Widgets/SWindow.h"
@@ -239,7 +241,16 @@ bool FRammpUIStreamInput::ReadyToPress(SWindow& Window, double Now)
 	// the pressed button's mouse capture (ProcessWindowActivatedEvent): the tap is lost, a hover only.
 	// A viewer's browser on the same Mac takes the focus with every click, so every tap would be. So:
 	// bring RammpUI to the front first, and press once macOS has made its window the key window (and a
-	// frame more, for Slate to take the activation in) -- or after a second, whatever happened.
+	// frame more, for Slate to take the activation in).
+	//
+	// Not off-screen (no window to activate), and not again for a while after an activation that did
+	// not take within a second: every tap would wait a second and pull the focus from whatever the
+	// person at the Mac is doing.
+	static const bool bOffScreen = FParse::Param(FCommandLine::Get(), TEXT("RenderOffScreen"));
+	if (bOffScreen || Now < ActivationRetryAfterSeconds)
+	{
+		return true;
+	}
 	if (FMacPlatformApplicationMisc::GetActiveWindowPtr() == nullptr)
 	{
 		if (ActivationRequestedSeconds == 0.0)
@@ -253,6 +264,8 @@ bool FRammpUIStreamInput::ReadyToPress(SWindow& Window, double Now)
 		{
 			return false;
 		}
+		UE_LOG(LogRammpUIStreamInput, Warning, TEXT("RammpUI did not become the active app within a second; remote taps are pressed without it for 30 s (on a Mac, the first one may be lost)"));
+		ActivationRetryAfterSeconds = Now + 30.0;
 	}
 	else if (ActivationRequestedSeconds != 0.0 && !bActivatedLastFrame)
 	{

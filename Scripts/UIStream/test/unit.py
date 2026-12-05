@@ -83,6 +83,23 @@ import time  # noqa: E402
 
 rs.Gst.init(None)
 
+# The streamer's protocol constants are RammpUI's (Source/RammpUI/RammpUIStreamProtocol.h): the
+# stand-ins below use the streamer's, so this is what ties both to what RammpUI really speaks.
+import re  # noqa: E402
+_header = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "Source", "RammpUI",
+                            "RammpUIStreamProtocol.h")).read()
+
+
+def _cpp(name):
+    return int(re.search(rf"\b{name}\s*=\s*(0x[0-9A-Fa-f]+|\d+)", _header).group(1), 0)
+
+
+check("the protocol's constants are RammpUI's",
+      struct.pack("<I", _cpp("Magic")) == rs.LINK_MAGIC and _cpp("HeaderSize") == rs.LINK_HEADER.size
+      and _cpp("FrameHeaderSize") == rs.LINK_FRAME.size and _cpp("DefaultPort") == rs.LINK_DEFAULT_PORT
+      and (_cpp("Info"), _cpp("Frame"), _cpp("Json"), _cpp("Bgra8")) ==
+      (rs.LINK_INFO, rs.LINK_FRAME_MSG, rs.LINK_JSON, rs.LINK_BGRA8))
+
 
 class FakeRammpUI:
     """Serves RammpUI's end of the link (Source/RammpUI/RammpUIStreamProtocol.h) on a free port:
@@ -118,22 +135,23 @@ class FakeRammpUI:
                 if not chunk:
                     break
                 buf += chunk
-                while len(buf) >= 12:
-                    magic, kind, length = struct.unpack("<4sII", buf[:12])
-                    if len(buf) < 12 + length:
+                n = rs.LINK_HEADER.size
+                while len(buf) >= n:
+                    magic, kind, length = rs.LINK_HEADER.unpack(buf[:n])
+                    if len(buf) < n + length:
                         break
-                    if magic == b"RUIS" and kind == 16:
-                        self.received.append(json.loads(buf[12:12 + length]))
-                    buf = buf[12 + length:]
+                    if magic == rs.LINK_MAGIC and kind == rs.LINK_JSON:
+                        self.received.append(json.loads(buf[n:n + length]))
+                    buf = buf[n + length:]
 
     def send(self, kind, payload):
-        self.conn.sendall(struct.pack("<4sII", b"RUIS", kind, len(payload)) + payload)
+        self.conn.sendall(rs.LINK_HEADER.pack(rs.LINK_MAGIC, kind, len(payload)) + payload)
 
     def info(self, w, h):
-        self.send(1, json.dumps({"version": 1, "width": w, "height": h, "capturing": False}).encode())
+        self.send(rs.LINK_INFO, json.dumps({"version": 1, "width": w, "height": h, "capturing": False}).encode())
 
     def frame(self, w, h, fill):
-        self.send(2, struct.pack("<IIIIQQ", w, h, w * 4, 1, 7, 123) + bytes([fill]) * (w * h * 4))
+        self.send(rs.LINK_FRAME_MSG, rs.LINK_FRAME.pack(w, h, w * 4, rs.LINK_BGRA8, 7, 123) + bytes([fill]) * (w * h * 4))
 
     def raw(self, data):
         self.conn.sendall(data)
@@ -178,6 +196,8 @@ check("appsrc caps are the size the stream was sized from",
       "width=540,height=960,framerate=24/1" in link.gst_source(args, (0, 0, 540, 960)))
 
 src = FakeAppsrc()
+resized = []
+link.on_resize = lambda w, h: resized.append((w, h))
 link.attach(types.SimpleNamespace(get_by_name=lambda name: src if name == "rammpui" else None), 24)
 check("attach asks RammpUI for frames at the stream's fps", wait_for(lambda: {"type": "start", "fps": 24} in ui.received))
 ui.frame(540, 960, 7)
@@ -186,9 +206,11 @@ ok, info = src.pushed[0].map(rs.Gst.MapFlags.READ)
 check("with its pixels", ok and info.data[:4] == bytes([7]) * 4)
 src.pushed[0].unmap(info)
 ui.frame(270, 480, 9)
-caps = src.props.get("caps") if wait_for(lambda: len(src.pushed) == 2) else None
-check("a frame of another size changes appsrc's caps", caps is not None
-      and (caps.get_structure(0).get_value("width"), caps.get_structure(0).get_value("height")) == (270, 480))
+check("a frame of another size is not stretched into the stream: the stream restarts at that size",
+      wait_for(lambda: resized == [(270, 480)]) and len(src.pushed) == 1 and (link.width, link.height) == (270, 480))
+ui.frame(270, 480, 9)
+time.sleep(0.3)
+check("and nothing more goes into the old pipeline", len(src.pushed) == 1 and resized == [(270, 480)])
 
 link.pointer("d", 0.25, 1.5, None)
 link.pointer("m", 0.5, 0.5, None)
@@ -248,7 +270,42 @@ n = ui.connections
 time.sleep(0.2)
 ui.raw(struct.pack("<4sII", b"RUIS", 2, 32 + 100) + struct.pack("<IIIIQQ", 540, 960, 2160, 1, 0, 0) + bytes(100))
 check("a frame whose rows are not what it says drops the link too", wait_for(lambda: ui.connections > n, 5))
+
+# Presses and releases alone, with RammpUI not reading: still bounded, and the last press keeps its release.
+ui.reading.clear()
+for i in range(4096):
+    link.pointer("d" if i % 2 == 0 else "u", 0.5, 0.5, None)
+link.pointer("d", 0.2, 0.2, None)
+link.pointer("u", 0.3, 0.3, None)
+check("4096 presses and releases leave the queue bounded", len(link._outbox) <= rs.LINK_SEND_QUEUE + 1,
+      str(len(link._outbox)))
+check("and never a press without its release", [m for _, m in link._outbox if m.get("t") in ("d", "u")][-1]["t"] == "u")
+ui.reading.set()
+
+# An INFO that is not what it should be drops the link (which comes back); the reader lives on.
+for bad in (b"[]", b"not json"):
+    n = ui.connections
+    time.sleep(0.2)
+    ui.send(rs.LINK_INFO, bad)
+    check(f"a malformed INFO ({bad.decode()}) drops the link, and it comes back", wait_for(lambda: ui.connections > n, 5))
+time.sleep(0.2)
+ui.send(rs.LINK_INFO, b'{"width": null, "height": 960}')
+ui.info(600, 800)
+check("an INFO with no width is ignored, and the reader lives on to take the next",
+      wait_for(lambda: (link.width, link.height) == (600, 800)))
+
 link.close()
+
+# RammpUI refusing a second streamer: told once, and not hammered.
+ui2 = FakeRammpUI()
+refusing = rs.RammpUILink(ui2.port)
+ui2.accepted.wait(3)
+ui2.send(rs.LINK_INFO, json.dumps({"version": 1, "error": "RammpUI already has a UI streamer"}).encode())
+ui2.drop()
+time.sleep(3)
+check("a refused streamer asks again only every 5 s", ui2.connections == 1, str(ui2.connections))
+check("and does not count as connected", not refusing.connected)
+refusing.close()
 
 print(f"{failed} FAILED" if failed else "UNIT PASSED")
 sys.exit(1 if failed else 0)

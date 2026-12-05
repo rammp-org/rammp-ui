@@ -7,13 +7,18 @@ with its pixel position -- so e2e.js checks either the same way.
 """
 import argparse
 import json
+import os
 import socket
-import struct
+import sys
 import threading
 import time
 
-HEADER = struct.Struct("<4sII")
-FRAME = struct.Struct("<IIIIQQ")
+# The protocol's constants are the streamer's (which unit.py checks against RammpUI's header).
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from rammpui_stream import (LINK_BGRA8, LINK_FRAME, LINK_FRAME_MSG, LINK_HEADER, LINK_INFO, LINK_JSON,  # noqa: E402
+                            LINK_MAGIC)
+
+HEADER, FRAME = LINK_HEADER, LINK_FRAME
 
 
 def main():
@@ -94,7 +99,7 @@ def main():
 
         def send(kind, payload):
             with send_lock:
-                conn.sendall(HEADER.pack(b"RUIS", kind, len(payload)) + payload)
+                conn.sendall(HEADER.pack(LINK_MAGIC, kind, len(payload)) + payload)
 
         def frames():
             seq = 0
@@ -104,13 +109,13 @@ def main():
                     time.sleep(0.02)
                     continue
                 try:
-                    send(2, FRAME.pack(W, H, W * 4, 1, seq, int(time.monotonic() * 1e6)) + frame())
+                    send(LINK_FRAME_MSG, FRAME.pack(W, H, W * 4, LINK_BGRA8, seq, int(time.monotonic() * 1e6)) + frame())
                 except OSError:
                     return
                 seq += 1
                 time.sleep(1.0 / fps)
 
-        send(1, json.dumps({"version": 1, "width": W, "height": H, "capturing": False}).encode())
+        send(LINK_INFO, json.dumps({"version": 1, "width": W, "height": H, "capturing": False}).encode())
         threading.Thread(target=frames, daemon=True).start()
         buf = b""
         while True:
@@ -125,7 +130,7 @@ def main():
                 magic, kind, length = HEADER.unpack(buf[:HEADER.size])
                 if len(buf) < HEADER.size + length:
                     break
-                if magic == b"RUIS" and kind == 16:
+                if magic == LINK_MAGIC and kind == LINK_JSON:
                     on_message(json.loads(buf[HEADER.size:HEADER.size + length]), send)
                 buf = buf[HEADER.size + length:]
         alive.clear()

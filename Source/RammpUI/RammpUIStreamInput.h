@@ -78,4 +78,5 @@ private:
 	double								  LastEventSeconds = 0.0;
 	double								  ActivationRequestedSeconds = 0.0; // Mac: when RammpUI was brought to the front for a press
 	bool								  bActivatedLastFrame = false;
+	double								  ActivationRetryAfterSeconds = 0.0; // Mac: no activation before this, after one that did not take
 };

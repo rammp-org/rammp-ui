@@ -9,20 +9,24 @@
  * hands the streamer the frames it presents, and the streamer hands back a viewer's pointer. The
  * streamer encodes the frames and sends them to browsers over WebRTC; nothing here leaves the machine.
  *
- * TCP on 127.0.0.1, port 30040 (-RammpUIStreamPort=<port>; 0 turns the link off). One streamer at a
- * time: a new connection replaces the old one. Every message, both ways, is a 12-byte header and a
- * payload, little-endian:
+ * TCP on 127.0.0.1, port 30040 (-RammpUIStreamPort=<port>; 0 turns the link off). One RammpUI per
+ * port: one that finds the port taken does not listen. One streamer at a time, and the first keeps
+ * it: another is sent an INFO with an "error" and closed (a streamer that exits closes its connection,
+ * so one restarted gets in). Every message, both ways, is a 12-byte header and a payload,
+ * little-endian:
  *
  *   magic "RUIS" (4 bytes) | type (uint32) | payload length (uint32) | payload
  *
  * RammpUI -> streamer
- *   1 INFO   JSON: {"version": 1, "width": W, "height": H, "capturing": bool}. Sent on connect and
- *            whenever the window's size or the capture state changes. W x H is the window's size in
- *            pixels; each FRAME carries the size it really is.
+ *   1 INFO   JSON: {"version": 1, "width": W, "height": H, "capturing": bool}. Sent first on connect,
+ *            and whenever the size or the capture state changes. W x H is the game window's back
+ *            buffer as last presented (the size its frames are), or its viewport's until there is one.
+ *            A streamer refused: {"version": 1, "error": "..."}, then the connection is closed.
  *   2 FRAME  A 32-byte frame header -- width, height, stride (bytes a row), format (1 = BGRA8, B G R A
  *            in memory), all uint32; sequence, then capture time in microseconds (monotonic), both
- *            uint64 -- then height rows of stride bytes. Only while capturing, at most the asked fps;
- *            a frame the streamer is too slow to take is dropped, never queued.
+ *            uint64 -- then height rows of stride bytes: the payload is exactly 32 + stride x height.
+ *            Only while capturing, at most the asked fps, and only frames read back since the last
+ *            start; a frame the streamer is too slow to take is dropped, never queued.
  *
  * streamer -> RammpUI
  *  16 JSON   One object a message:

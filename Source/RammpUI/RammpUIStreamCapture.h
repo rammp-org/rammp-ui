@@ -55,7 +55,15 @@ public:
 	};
 	FCounts GetCounts() const { return { Presented.load(), NotDue.load(), AllInFlight.load(), Captured.load() }; }
 
-	/** Game thread: the window to capture -- the game viewport's. Frames of any other window are ignored. */
+	/** Any thread: the game window's back buffer size, as last presented (zero until it has been). */
+	FIntPoint GetBackBufferSize() const
+	{
+		const uint64 Packed = BackBufferSize.load();
+		return FIntPoint(static_cast<int32>(Packed >> 32), static_cast<int32>(Packed & 0xffffffff));
+	}
+
+	/** Game thread: the window to capture -- the game viewport's. Frames of any other window, and all
+	 * frames while there is none (null), are ignored. */
 	void SetTargetWindow(const SWindow* Window) { TargetWindow.store(Window); }
 
 private:
@@ -75,6 +83,8 @@ private:
 	void CollectReadbacks();
 	/** Render thread: drops every readback (stopped, or the size changed). */
 	void ResetSlots();
+	/** Render thread: a payload of Bytes, from the pool when one is free. */
+	FFrame AcquirePayload(int32 Bytes);
 
 	FOnFrame		  OnFrame;
 	FDelegateHandle	  DelegateHandle;
@@ -82,15 +92,21 @@ private:
 	/** Microseconds between frames: 1e6 / fps. */
 	std::atomic<int64>			MinIntervalUs{ 33333 };
 	std::atomic<const SWindow*> TargetWindow{ nullptr };
-	std::atomic<uint64>			Presented{ 0 };
-	std::atomic<uint64>			NotDue{ 0 };
-	std::atomic<uint64>			AllInFlight{ 0 };
-	std::atomic<uint64>			Captured{ 0 };
+	std::atomic<uint64>			BackBufferSize{ 0 }; // width << 32 | height
+	/** Changes at every Start and Stop: readbacks begun in an earlier capture are not this one's. */
+	std::atomic<uint32> Epoch{ 0 };
+	std::atomic<uint64> Presented{ 0 };
+	std::atomic<uint64> NotDue{ 0 };
+	std::atomic<uint64> AllInFlight{ 0 };
+	std::atomic<uint64> Captured{ 0 };
 
 	// Render thread only.
 	FSlot		   Slots[NumSlots];
 	FTextureRHIRef Converted;	  // the BGRA8 copy of a back buffer of another format
 	uint64		   NextDueUs = 0; // when the next frame is due (0: the next one is)
-	uint64		   NextSequence = 0;
-	bool		   bLoggedFormat = false;
+	uint32		   SeenEpoch = 0;
+	/** Payloads handed out before, reused once nothing else holds them: no 8 MB allocation a frame. */
+	TArray<FFrame, TInlineAllocator<4>> PayloadPool;
+	uint64								NextSequence = 0;
+	bool								bLoggedFormat = false;
 };
