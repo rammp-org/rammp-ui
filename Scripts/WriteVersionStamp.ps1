@@ -42,7 +42,7 @@ try {
 $old = $null
 if (Test-Path $stamp) { $old = (Get-Content -Raw $stamp).Trim() }
 
-if ($old -ne $version) {
+if ($old -cne $version) {  # case-sensitive: a tag renamed only in case is a new version
     New-Item -ItemType Directory -Force (Split-Path -Parent $stamp) | Out-Null
     Set-Content -Path $stamp -Value $version -NoNewline -Encoding ascii
     if ($old) { Write-Host "Version $version (was $old): RammpUI rebuilds with it." }

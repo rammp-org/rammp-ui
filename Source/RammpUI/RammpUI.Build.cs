@@ -19,7 +19,8 @@ public class RammpUI : ModuleRules
 		// v0.2.3-52-g0856dde (the last tag, commits since it, and the commit). FRammpUIModule puts it in
 		// UGeneralProjectSettings::ProjectVersion at startup, which is what the settings panel shows.
 		string ProjectDir = Target.ProjectFile != null ? Target.ProjectFile.Directory.FullName : ModuleDirectory;
-		PrivateDefinitions.Add("RAMMPUI_VERSION=\"" + GitDescribe(ProjectDir) + "\"");
+		string Version = GitDescribe(ProjectDir);
+		PrivateDefinitions.Add("RAMMPUI_VERSION=\"" + Version + "\"");
 
 		// UBT reuses its makefile while no source or rules file changed, and would keep an old version
 		// through any number of commits. These are the files a commit, checkout or fetch moves, so listing
@@ -54,10 +55,24 @@ public class RammpUI : ModuleRules
 			}
 		}
 
-		// A tag made here (`git tag`) moves none of those: it only adds a file of its own. The packaging
-		// scripts run Scripts/WriteVersionStamp.ps1 first, which writes `git describe` to this file
-		// whenever it changes, so a build after tagging has the tag.
+		// A tag made here (`git tag`) moves none of those: it only adds a file of its own. This file holds
+		// the version these rules last saw, and is listed too. Scripts/WriteVersionStamp.ps1 (which the
+		// packaging scripts run first) rewrites it whenever `git describe` changes, so a build after
+		// tagging has the tag. Written here as well, so it is listed from the first build on, however
+		// that build was started.
 		string VersionStamp = Path.Combine(ProjectDir, "Intermediate", "RammpUIVersion.txt");
+		try
+		{
+			string Recorded = File.Exists(VersionStamp) ? File.ReadAllText(VersionStamp).Trim() : null;
+			if (!string.Equals(Recorded, Version, StringComparison.Ordinal))
+			{
+				System.IO.Directory.CreateDirectory(Path.GetDirectoryName(VersionStamp));
+				File.WriteAllText(VersionStamp, Version);
+			}
+		}
+		catch (Exception)
+		{
+		}
 		if (File.Exists(VersionStamp))
 		{
 			ExternalDependencies.Add(VersionStamp);
