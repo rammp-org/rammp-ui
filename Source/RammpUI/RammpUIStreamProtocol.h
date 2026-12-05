@@ -38,6 +38,9 @@
  *              {"type": "wheel", "n": 3, "x": .., "y": ..}
  *                                                  n wheel clicks at x, y: positive scrolls down
  *              {"type": "release"}                 let go of a held button (the controller left)
+ *              {"type": "ping"}                    nothing but that the streamer is alive: sent every
+ *                                                  PingSeconds; one silent for SilentStreamerSeconds is
+ *                                                  dropped, so a hung streamer cannot hold the link
  *            Unknown types are ignored, so either side can be newer.
  */
 namespace RammpUIStream
@@ -50,6 +53,9 @@ namespace RammpUIStream
 	constexpr int32	 DefaultPort = 30040;
 	/** The largest JSON message accepted from the streamer: anything bigger is a broken client. */
 	constexpr uint32 MaxJsonBytes = 64 * 1024;
+	/** How often a streamer pings, and how long RammpUI lets one be silent before dropping it. */
+	constexpr double PingSeconds = 5.0;
+	constexpr double SilentStreamerSeconds = 15.0;
 
 	enum class EMessage : uint32
 	{

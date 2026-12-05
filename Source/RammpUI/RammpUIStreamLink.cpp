@@ -29,6 +29,7 @@ struct FRammpUIStreamLink::FConnection
 {
 	FSocket* Socket = nullptr;
 	FString	 Peer;
+	double	 LastHeardSeconds = 0.0; // receiver thread: when it last sent anything
 
 	~FConnection()
 	{
@@ -119,10 +120,10 @@ TSharedPtr<FRammpUIStreamLink, ESPMode::ThreadSafe> FRammpUIStreamLink::Create(i
 	}
 
 	TWeakPtr<FRammpUIStreamLink, ESPMode::ThreadSafe> Weak = Link;
-	Link->Capture = MakeShared<FRammpUIStreamCapture, ESPMode::ThreadSafe>([Weak](const FRammpUIStreamCapture::FFrame& Frame) {
+	Link->Capture = MakeShared<FRammpUIStreamCapture, ESPMode::ThreadSafe>([Weak](const FRammpUIStreamCapture::FFrame& Frame, uint32 Epoch) {
 		if (const TSharedPtr<FRammpUIStreamLink, ESPMode::ThreadSafe> Pinned = Weak.Pin())
 		{
-			Pinned->OnFrame(Frame);
+			Pinned->OnFrame(Frame, Epoch);
 		}
 	});
 	Link->Capture->Register();
@@ -310,6 +311,10 @@ void FRammpUIStreamLink::ReceiveLoop()
 		{
 			Buffer.Reset(); // a new streamer: what the old one left half-sent is not its
 			Reading = Conn;
+			if (Conn)
+			{
+				Conn->LastHeardSeconds = FPlatformTime::Seconds();
+			}
 		}
 		if (!Conn)
 		{
@@ -317,6 +322,12 @@ void FRammpUIStreamLink::ReceiveLoop()
 		}
 		if (!Conn->Socket->Wait(ESocketWaitConditions::WaitForRead, FTimespan::FromMilliseconds(20)))
 		{
+			// A streamer pings every few seconds. One silent for longer has hung (or is not a streamer at
+			// all), and holds the link that a working one would be refused: it goes.
+			if (FPlatformTime::Seconds() - Conn->LastHeardSeconds > RammpUIStream::SilentStreamerSeconds)
+			{
+				Disconnect(*FString::Printf(TEXT("silent for %.0f s (a streamer pings every %.0f s)"), RammpUIStream::SilentStreamerSeconds, RammpUIStream::PingSeconds));
+			}
 			continue;
 		}
 		int32 Read = 0;
@@ -325,6 +336,7 @@ void FRammpUIStreamLink::ReceiveLoop()
 			Disconnect(TEXT("it closed the connection"));
 			continue;
 		}
+		Conn->LastHeardSeconds = FPlatformTime::Seconds();
 		Buffer.Append(Chunk, Read);
 
 		int32 Used = 0;
@@ -478,11 +490,6 @@ bool FRammpUIStreamLink::HandleMessage(uint32 Type, const TArray<uint8>& Payload
 	}
 	else if (Kind == TEXT("start") || Kind == TEXT("stop"))
 	{
-		{
-			// A frame still waiting to be sent was read back before this: not the new capture's.
-			FScopeLock Lock(&Mutex);
-			PendingFrame.Reset();
-		}
 		if (Kind == TEXT("start"))
 		{
 			int32 Fps = 30;
@@ -493,7 +500,12 @@ bool FRammpUIStreamLink::HandleMessage(uint32 Type, const TArray<uint8>& Payload
 		{
 			Capture->Stop();
 		}
+		// Then a frame still waiting to be sent goes: it was read back for the capture before. (One the
+		// render thread hands over from now on carries the old epoch, and OnFrame drops it.)
+		FScopeLock Lock(&Mutex);
+		PendingFrame.Reset();
 	}
+	// "ping": nothing to do; it only says the streamer is alive (any message does).
 	return true;
 }
 
@@ -563,10 +575,14 @@ void FRammpUIStreamLink::SendLoop()
 
 // ── any thread ───────────────────────────────────────────────
 
-void FRammpUIStreamLink::OnFrame(const TSharedRef<TArray<uint8>, ESPMode::ThreadSafe>& Payload)
+void FRammpUIStreamLink::OnFrame(const TSharedRef<TArray<uint8>, ESPMode::ThreadSafe>& Payload, uint32 Epoch)
 {
 	{
 		FScopeLock Lock(&Mutex);
+		if (Epoch != Capture->GetEpoch())
+		{
+			return; // read back for a capture that has since stopped (or restarted): not this one's
+		}
 		if (!Current)
 		{
 			return;

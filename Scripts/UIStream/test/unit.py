@@ -110,6 +110,7 @@ class FakeRammpUI:
         self.server = socket.create_server(("127.0.0.1", 0))
         self.port = self.server.getsockname()[1]
         self.received = []
+        self.pings = 0  # counted apart: they come every few seconds, whatever else is going on
         self.conn = None
         self.accepted = threading.Event()
         self.reading = threading.Event()  # cleared: stop reading, as a RammpUI whose game thread hangs
@@ -144,7 +145,11 @@ class FakeRammpUI:
                     if len(buf) < n + length:
                         break
                     if magic == rs.LINK_MAGIC and kind == rs.LINK_JSON:
-                        self.received.append(json.loads(buf[n:n + length]))
+                        message = json.loads(buf[n:n + length])
+                        if message == {"type": "ping"}:
+                            self.pings += 1
+                        else:
+                            self.received.append(message)
                     buf = buf[n + length:]
 
     def send(self, kind, payload):
@@ -310,6 +315,11 @@ ui.send(rs.LINK_INFO, b'{"width": null, "height": 960}')
 ui.info(600, 800)
 check("an INFO with no width is ignored, and the reader lives on to take the next",
       wait_for(lambda: (link.width, link.height) == (600, 800)))
+
+pings = ui.pings
+link.PING_SECONDS = 0.3
+check("an idle streamer pings, so RammpUI can tell it is alive", wait_for(lambda: ui.pings >= pings + 2, 3))
+link.PING_SECONDS = 5.0
 
 link.close()
 

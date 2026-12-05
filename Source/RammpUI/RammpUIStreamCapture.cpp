@@ -144,7 +144,7 @@ void FRammpUIStreamCapture::OnBackBufferReady(SWindow& Window, ISlateViewportPro
 	}
 	if (!bCapturing.load())
 	{
-		ResetSlots();
+		ReleaseResources(); // ~30 MB of readbacks, conversion and payloads at 1080x1920: not kept for nobody
 		return;
 	}
 	if (const uint32 CurrentEpoch = Epoch.load(); CurrentEpoch != SeenEpoch)
@@ -233,6 +233,7 @@ void FRammpUIStreamCapture::OnBackBufferReady(SWindow& Window, ISlateViewportPro
 	Free->Size = Size;
 	Free->bInFlight = true;
 	Free->Sequence = NextSequence++;
+	Free->Epoch = SeenEpoch;
 	Free->CaptureTimeUs = Now;
 	++Captured;
 	// The next frame is due a period after this one was -- or, after a stall, a period from now.
@@ -295,7 +296,7 @@ void FRammpUIStreamCapture::CollectReadbacks()
 			}
 		}
 		Slot->Readback->Unlock();
-		OnFrame(Payload);
+		OnFrame(Payload, Slot->Epoch);
 	}
 }
 
@@ -329,6 +330,21 @@ FRammpUIStreamCapture::FFrame FRammpUIStreamCapture::AcquirePayload(int32 Bytes)
 		}
 	}
 	return Fresh;
+}
+
+void FRammpUIStreamCapture::ReleaseResources()
+{
+	ResetSlots();
+	if (Converted || PayloadPool.Num() > 0 || Slots[0].Readback || Slots[1].Readback || Slots[2].Readback)
+	{
+		for (FSlot& Slot : Slots)
+		{
+			Slot.Readback.Reset();
+			Slot.Size = FIntPoint::ZeroValue;
+		}
+		Converted.SafeRelease();
+		PayloadPool.Empty();
+	}
 }
 
 void FRammpUIStreamCapture::ResetSlots()

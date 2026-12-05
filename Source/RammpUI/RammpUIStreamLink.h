@@ -55,8 +55,8 @@ private:
 	// Sender thread.
 	void SendLoop();
 
-	/** Render thread: a frame for the streamer (only the newest waits). */
-	void OnFrame(const TSharedRef<TArray<uint8>, ESPMode::ThreadSafe>& Payload);
+	/** Render thread: a frame for the streamer (only the newest waits), read back for capture Epoch. */
+	void OnFrame(const TSharedRef<TArray<uint8>, ESPMode::ThreadSafe>& Payload, uint32 Epoch);
 	void QueueInfo(const FString& Json);
 
 	const int32 Port;

@@ -191,12 +191,13 @@ class RammpUILink:
     if someone is still watching."""
 
     MAX_WHEEL_STEPS = 20
+    PING_SECONDS = 5.0  # RammpUI drops a streamer it has not heard from in 15 s (RammpUIStreamProtocol.h)
     can_inject = True  # while the link is down the pointer is dropped: RammpUI is not there to take it
 
     def __init__(self, port: int = LINK_DEFAULT_PORT, size: tuple[int, int] = (1080, 1920)):
         self.port = port
         self.name = f"RammpUI (127.0.0.1:{port})"
-        self.width, self.height = size  # the Jetson's portrait screen, until RammpUI says otherwise
+        self._size = size  # (width, height): one value, so a reader never sees half of a change
         self.connected = False
         self.button_down = False
         self._lock = threading.Lock()  # guards the socket, its generation, the send queue and _fps
@@ -212,6 +213,19 @@ class RammpUILink:
         self._stop = threading.Event()
         threading.Thread(target=self._run, name="rammpui-link", daemon=True).start()
         threading.Thread(target=self._send_loop, name="rammpui-link-send", daemon=True).start()
+
+    @property
+    def width(self) -> int:
+        return self._size[0]
+
+    @property
+    def height(self) -> int:
+        return self._size[1]
+
+    @property
+    def size(self) -> tuple[int, int]:
+        """RammpUI's window: the Jetson's portrait screen until RammpUI says otherwise."""
+        return self._size
 
     # As a frame source: appsrc, fed by the link.
 
@@ -252,7 +266,7 @@ class RammpUILink:
             # streamer restarts the stream at the new size.
             if self._feed is feed:
                 self._feed = None
-            self.width, self.height = width, height
+            self._size = (width, height)
             log.info("RammpUI's frames are now %dx%d, not %dx%d", width, height, *size)
             if self.on_resize:
                 self.on_resize(width, height)
@@ -299,6 +313,10 @@ class RammpUILink:
     # Sending: a queue and a thread of its own.
 
     @staticmethod
+    def _ends_press(msg: dict) -> bool:
+        return msg["type"] == "release" or (msg["type"] == "pointer" and msg["t"] == "u")
+
+    @staticmethod
     def _droppable(msg: dict) -> bool:
         """A move or a wheel step: superseded by the next. Presses, releases and capture commands are not."""
         return msg["type"] == "wheel" or (msg["type"] == "pointer" and msg["t"] == "m")
@@ -324,22 +342,25 @@ class RammpUILink:
             kept = [item for item in self._outbox if not self._droppable(item[1])]
             self._outbox.clear()
             self._outbox.extend(kept)
-            if len(self._outbox) >= LINK_SEND_QUEUE:
-                releases = kind == "release" or (kind == "pointer" and msg["t"] == "u")
-                if not (releases and self._held):
-                    return
+            if len(self._outbox) >= LINK_SEND_QUEUE and not (self._ends_press(msg) and self._held):
+                return
         if kind == "pointer" and msg["t"] == "d":
             self._held = True
-        elif kind == "release" or (kind == "pointer" and msg["t"] == "u"):
+        elif self._ends_press(msg):
             self._held = False
         self._outbox.append((self._generation, msg))
         self._wake.notify()
 
     def _send_loop(self):
+        last_sent = time.monotonic()
         while True:
             with self._lock:
                 while not self._outbox and not self._stop.is_set():
-                    self._wake.wait()
+                    # Nothing to say for a while: a ping, so RammpUI knows this streamer is alive.
+                    if self._sock is not None and time.monotonic() - last_sent >= self.PING_SECONDS:
+                        self._outbox.append((self._generation, {"type": "ping"}))
+                        break
+                    self._wake.wait(timeout=self.PING_SECONDS / 2)
                 if self._stop.is_set():
                     return
                 generation, msg = self._outbox.popleft()
@@ -352,13 +373,15 @@ class RammpUILink:
                 continue  # not JSON RammpUI can read: not sent
             try:
                 sock.sendall(LINK_HEADER.pack(LINK_MAGIC, LINK_JSON, len(data)) + data)
+                last_sent = time.monotonic()
             except OSError:
                 pass  # the reader sees the link go, and reconnects
 
     # Reading, and keeping the link up.
 
     def _run(self):
-        waiting_logged = refused_logged = False
+        waiting_logged = False
+        self._refused_logged = False
         while not self._stop.is_set():
             try:
                 sock = socket.create_connection(("127.0.0.1", self.port), timeout=2)
@@ -376,17 +399,15 @@ class RammpUILink:
                 self._read(sock)
             except _Refused as exc:
                 # Another streamer has RammpUI's link: told once, and asked again less often.
-                if not refused_logged:
+                if not self._refused_logged:
                     log.warning("RammpUI refused this streamer: %s (asking again every 5 s)", exc)
-                    refused_logged = True
+                    self._refused_logged = True
                 retry_in = 5.0
             except (OSError, ValueError) as exc:
                 if not self._stop.is_set():
                     log.warning("RammpUI's stream link: %s", exc)
             except Exception:  # noqa: BLE001 -- whatever it was, the link thread must live on
                 log.exception("RammpUI's stream link failed")
-            else:
-                refused_logged = False
             with self._lock:
                 self._sock = None
                 self._outbox.clear()
@@ -418,6 +439,7 @@ class RammpUILink:
             if self._fps:  # RammpUI came back while someone is watching: ask again
                 self._post_locked({"type": "start", "fps": self._fps})
         self.connected = True
+        self._refused_logged = False  # refused again later: said again
         log.info("connected to %s", self.name)
 
     def _read(self, sock):
@@ -468,9 +490,9 @@ class RammpUILink:
                         w, h = int(info.get("width") or 0), int(info.get("height") or 0)
                     except (TypeError, ValueError):
                         raise ValueError(f"an INFO whose size is not one: {info!r:.120}") from None
-                    if 0 < w <= LINK_MAX_SIDE and 0 < h <= LINK_MAX_SIDE and (w, h) != (self.width, self.height):
+                    if 0 < w <= LINK_MAX_SIDE and 0 < h <= LINK_MAX_SIDE and (w, h) != self._size:
                         log.info("RammpUI's window is %dx%d", w, h)
-                        self.width, self.height = w, h
+                        self._size = (w, h)
                     if not accepted:
                         accepted = True
                         self._accepted(sock)
@@ -570,24 +592,30 @@ class Streamer:
 
     # -- pipeline life ------------------------------------------------------
 
+    def _sizes(self) -> tuple[tuple[int, int, int, int], int, int]:
+        """The region streamed and the stream's size (even, scaled), from the screen's size now. Pure:
+        any thread may ask."""
+        if self.args.region:
+            region = tuple(int(v) for v in self.args.region.split(","))
+        else:
+            width, height = getattr(self.screen, "size", None) or (self.screen.width, self.screen.height)
+            region = (0, 0, width, height)
+        out_w = max(2, int(round(region[2] * self.args.scale / 2)) * 2)
+        out_h = max(2, int(round(region[3] * self.args.scale / 2)) * 2)
+        return region, out_w, out_h
+
     def planned_size(self) -> tuple[int, int]:
-        """The stream's size: the running pipeline's, else the one the next would have. Read-only, so
-        any thread may ask (the pipeline's own sizes are the GLib thread's)."""
+        """The stream's size: the running pipeline's, else the one the next would have. Read-only (the
+        pipeline's own sizes are the GLib thread's)."""
         if self.pipeline is not None:
             return self.out_w, self.out_h
-        w, h = (self.screen.width, self.screen.height) if not self.args.region else \
-            tuple(int(v) for v in self.args.region.split(","))[2:]
-        return (max(2, int(round(w * self.args.scale / 2)) * 2), max(2, int(round(h * self.args.scale / 2)) * 2))
+        _, out_w, out_h = self._sizes()
+        return out_w, out_h
 
     def _size_outputs(self):
-        """The region streamed and the stream's size, from the screen's size now (RammpUI's window is
-        known only once RammpUI is up, so this is done again for each pipeline)."""
-        self.region = (0, 0, self.screen.width, self.screen.height)
-        if self.args.region:
-            self.region = tuple(int(v) for v in self.args.region.split(","))
-        rw, rh = self.region[2], self.region[3]
-        self.out_w = max(2, int(round(rw * self.args.scale / 2)) * 2)
-        self.out_h = max(2, int(round(rh * self.args.scale / 2)) * 2)
+        """Sizes the next pipeline, from the screen's size now (RammpUI's window is known only once
+        RammpUI is up, so this is done for each pipeline)."""
+        self.region, self.out_w, self.out_h = self._sizes()
 
     def _build(self):
         a = self.args

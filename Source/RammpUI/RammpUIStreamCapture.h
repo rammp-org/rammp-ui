@@ -28,8 +28,8 @@ class FRammpUIStreamCapture : public TSharedFromThis<FRammpUIStreamCapture, ESPM
 public:
 	/** A FRAME message's payload: the frame header and the rows (RammpUIStreamProtocol.h). */
 	using FFrame = TSharedRef<TArray<uint8>, ESPMode::ThreadSafe>;
-	/** Called on the render thread with each frame read back. */
-	using FOnFrame = TFunction<void(const FFrame&)>;
+	/** Called on the render thread with each frame read back, and the capture (epoch) it was read back for. */
+	using FOnFrame = TFunction<void(const FFrame&, uint32 Epoch)>;
 
 	explicit FRammpUIStreamCapture(FOnFrame InOnFrame);
 	~FRammpUIStreamCapture();
@@ -44,6 +44,8 @@ public:
 	/** Any thread: stop capturing. */
 	void Stop();
 	bool IsCapturing() const { return bCapturing.load(); }
+	/** Any thread: the current capture; it changes at every Start and Stop. A frame of another is stale. */
+	uint32 GetEpoch() const { return Epoch.load(); }
 
 	/** Frames the window presented while capturing (since RammpUI started), and what became of them. For the log. */
 	struct FCounts
@@ -74,6 +76,7 @@ private:
 		bool							   bInFlight = false;
 		uint64							   Sequence = 0;
 		uint64							   CaptureTimeUs = 0;
+		uint32							   Epoch = 0; // the capture it was read back for
 	};
 	static constexpr int32 NumSlots = 3;
 
@@ -83,6 +86,8 @@ private:
 	void CollectReadbacks();
 	/** Render thread: drops every readback (stopped, or the size changed). */
 	void ResetSlots();
+	/** Render thread: frees the readbacks, the conversion texture and the payloads (nobody is watching). */
+	void ReleaseResources();
 	/** Render thread: a payload of Bytes, from the pool when one is free. */
 	FFrame AcquirePayload(int32 Bytes);
 
