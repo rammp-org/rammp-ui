@@ -31,8 +31,14 @@ pip install 'ramms-tools[bag] @ git+https://github.com/rammp-org/ramms-tools.git
    ramms-bag play path/to/bag --start 25 --end 45          # cameras, objects, joints
    ramms-bag play path/to/bag --loop                       # over and over
    ramms-bag play path/to/bag --overlay segmentation       # the segmenter's masks and boxes in the camera overlay
-   ramms-bag play path/to/bag --positions derived --verify # 2D only, as the bridge sends; check the 3D markers
+   ramms-bag play path/to/bag --positions derived          # 2D only, as the bridge sends; the UI derives 3D from depth
+   ramms-bag play path/to/bag --positions derived --verify # the same, then check where the 3D markers landed (editor only)
    ```
+
+   `--verify` reads the scene back through UE's Python, so it needs the editor:
+   **Play** (PIE), or the editor binary run with `-game`. A package has no Python, so
+   with a Development or Shipping package leave `--verify` off and check the markers
+   by eye.
 
 A bag is a rosbag2 directory (`metadata.yaml` plus `.db3` or `.mcap` files); extract
 a zipped one first. When the replay ends, or on Ctrl-C, the UI is put back:
