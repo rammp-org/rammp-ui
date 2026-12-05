@@ -58,10 +58,11 @@ try {
 }
 
 $old = $null
-if (Test-Path $stamp) { $old = [IO.File]::ReadAllText($stamp, $utf8).Trim() }
+# [IO.File] and [IO.Directory] take the path literally (Test-Path would read [ ] in it as wildcards).
+if ([IO.File]::Exists($stamp)) { $old = [IO.File]::ReadAllText($stamp, $utf8).Trim() }
 
 if ($old -cne $version) {  # case-sensitive: a tag renamed only in case is a new version
-    New-Item -ItemType Directory -Force (Split-Path -Parent $stamp) | Out-Null
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($stamp))
     [IO.File]::WriteAllText($stamp, $version, $utf8)
     if ($old) { Write-Host "Version $version (was $old): RammpUI rebuilds with it." }
     else { Write-Host "Version $version recorded in $stamp." }
