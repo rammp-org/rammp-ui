@@ -168,7 +168,8 @@ class Viewer:
     tee_pad: Gst.Pad | None = None
     channel: object = None
     controlling: bool = False
-    connected: bool = False
+    connected: bool = False             # its media has come up at least once (the connect timeout's test)
+    media_up: bool = False              # its media is up now (what /status reports)
     joined: float = field(default_factory=time.monotonic)
     address: str = ""                   # where its signalling socket came from
 
@@ -276,7 +277,7 @@ class Streamer:
             self.pipeline = self.tee = self.enc = None
         for v in list(self.viewers.values()):  # the asyncio thread may add or drop viewers meanwhile
             v.queue = v.webrtc = v.tee_pad = v.channel = None
-            v.connected = False
+            v.connected = v.media_up = False
         self.departing.clear()
         log.info("pipeline stopped")
         return False
@@ -365,6 +366,11 @@ class Streamer:
     def _on_connection_state(self, webrtc, _pspec, v: Viewer):
         state = webrtc.get_property("connection-state")
         log.info("viewer %s: %s", v.id, state.value_nick)
+        if state == GstWebRTC.WebRTCPeerConnectionState.CONNECTED:
+            v.media_up = True
+        elif state in (GstWebRTC.WebRTCPeerConnectionState.DISCONNECTED, GstWebRTC.WebRTCPeerConnectionState.FAILED,
+                       GstWebRTC.WebRTCPeerConnectionState.CLOSED):
+            v.media_up = False
         if state == GstWebRTC.WebRTCPeerConnectionState.CONNECTED and not v.connected:
             v.connected = True
             # Its first frame must be a keyframe, not mid-GOP. Asked for more than once: the first
@@ -526,7 +532,7 @@ class Streamer:
             "control_allowed": bool(self.args.control and self.x.can_inject),
             "key_required": bool(self.args.key),
             "max_viewers": self.args.max_viewers,
-            "viewers": [{"id": v.id, "address": v.address, "connected": v.connected, "controlling": v.controlling,
+            "viewers": [{"id": v.id, "address": v.address, "connected": v.media_up, "controlling": v.controlling,
                          "seconds": int(now - v.joined)} for v in list(self.viewers.values())],
         }
 
