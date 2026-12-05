@@ -277,8 +277,8 @@ class RammpUILink:
 
     def pointer(self, kind: str, x: float, y: float, region):
         """kind 'd' (down), 'm' (move) or 'u' (up); x, y in 0..1 of the stream (all of RammpUI's window)."""
-        if not (math.isfinite(x) and math.isfinite(y)):
-            return  # NaN is not JSON: RammpUI would drop the link over it
+        if kind not in ("d", "m", "u") or not (math.isfinite(x) and math.isfinite(y)):
+            return  # anything else is a broken page's: NaN is not JSON, and RammpUI would drop the link over it
         if kind == "d":
             self.button_down = True
         elif kind == "u":
@@ -889,7 +889,7 @@ class Streamer:
                 self.screen.wheel(int(ev["n"]), float(ev["x"]), float(ev["y"]), self.region)
             else:
                 self.screen.pointer(ev["t"], float(ev["x"]), float(ev["y"]), self.region)
-        except (ValueError, KeyError, TypeError) as exc:
+        except (ValueError, KeyError, TypeError, OverflowError) as exc:
             log.debug("bad input from %s: %s", viewer_id, exc)
 
     def set_control(self, viewer_id: str, want: bool):

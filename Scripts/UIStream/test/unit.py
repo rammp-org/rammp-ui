@@ -306,8 +306,9 @@ for bad in (b"[]", b"not json"):
 n, before = ui.connections, len(ui.received)
 link.pointer("m", float("nan"), 0.5, None)
 link.wheel(3, 0.5, float("inf"), None)
+link.pointer("é" * 30000, 0.5, 0.5, None)  # not a pointer kind: would be 180 KB of JSON
 link.pointer("m", 0.25, 0.75, None)
-check("NaN and infinite coordinates are dropped, and the link stays up",
+check("NaN, infinite coordinates and unknown pointer kinds are dropped, and the link stays up",
       wait_for(lambda: {"type": "pointer", "t": "m", "x": 0.25, "y": 0.75} in ui.received[before:])
       and len(ui.received[before:]) == 1 and ui.connections == n)
 time.sleep(0.2)

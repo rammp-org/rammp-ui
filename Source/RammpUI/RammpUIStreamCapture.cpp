@@ -13,6 +13,7 @@
 #include "RHIStaticStates.h"
 #include "RammpUIStreamProtocol.h"
 #include "RendererInterface.h"
+#include "RenderingThread.h"
 #include "Rendering/SlateRenderer.h"
 #include "ScreenRendering.h"
 #include "Slate/SlateViewportProvider.h"
@@ -114,11 +115,27 @@ void FRammpUIStreamCapture::Start(int32 Fps)
 {
 	const int32 Clamped = FMath::Clamp(Fps, 1, 120);
 	MinIntervalUs = static_cast<int64>(1e6 / Clamped);
+	// Every start is a new capture, already capturing or not (a streamer that rebuilt its stream starts
+	// again): readbacks begun before it are not its, and its schedule starts afresh.
+	++Epoch;
 	if (!bCapturing.exchange(true))
 	{
-		++Epoch;
 		UE_LOG(LogRammpUIStreamCapture, Log, TEXT("capturing the game window, at most %d fps"), Clamped);
 	}
+}
+
+void FRammpUIStreamCapture::FreeWhenIdle()
+{
+	check(IsInGameThread());
+	// Normally freed by the next present of the game window with capture off; this covers a window that
+	// went (or changed) while capturing, which no present of the target would reach.
+	ENQUEUE_RENDER_COMMAND(RammpUIStreamFreeWhenIdle)
+	([This = AsShared()](FRHICommandListImmediate&) {
+		if (!This->bCapturing.load())
+		{
+			This->ReleaseResources();
+		}
+	});
 }
 
 void FRammpUIStreamCapture::Stop()

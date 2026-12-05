@@ -335,6 +335,10 @@ void FRammpUIStreamInput::Tick(const TSharedPtr<SWindow>& Window)
 
 	FSlateApplication&				 Slate = FSlateApplication::Get();
 	const TSharedPtr<FGenericWindow> Native = Window->GetNativeWindow();
+	// Where the remote pointer was before this tick: a press must come a frame after the pointer got
+	// there, even when an earlier event of this same tick put it there.
+	const bool		bWrappedAtStart = bWrapped;
+	const FIntPoint PointerAtStart = bWrapped ? FIntPoint(Wrapper->Cursor->GetPosition().IntPoint()) : FIntPoint(MIN_int32, MIN_int32);
 	for (int32 Index = 0; Index < Events.Num(); ++Index)
 	{
 		const FEvent& Event = Events[Index];
@@ -347,11 +351,10 @@ void FRammpUIStreamInput::Tick(const TSharedPtr<SWindow>& Window)
 			bButtonDown = false;
 			continue;
 		}
-		const bool bWasWrapped = bWrapped;
 		Wrap(Window);
 		const FVector2D Screen = ToScreen(*Window, Event.Pos);
 		const FIntPoint At(FMath::RoundToInt(Screen.X), FMath::RoundToInt(Screen.Y));
-		const bool		bMoved = !bWasWrapped || FIntPoint(Wrapper->Cursor->GetPosition().IntPoint()) != At;
+		const bool		bMoved = !bWrappedAtStart || PointerAtStart != At;
 		Wrapper->Cursor->SetPosition(At.X, At.Y);
 		Slate.OnMouseMove(); // Slate reads the position from the (remote) cursor
 		if (Event.Kind == EKind::Down && !ReadyToPress(*Window, Now))

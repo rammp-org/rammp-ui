@@ -43,6 +43,8 @@ public:
 	void Start(int32 Fps);
 	/** Any thread: stop capturing. */
 	void Stop();
+	/** Game thread: frees the capture's GPU and payload memory on the render thread, if it is not capturing. */
+	void FreeWhenIdle();
 	bool IsCapturing() const { return bCapturing.load(); }
 	/** Any thread: the current capture; it changes at every Start and Stop. A frame of another is stale. */
 	uint32 GetEpoch() const { return Epoch.load(); }

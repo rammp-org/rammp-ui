@@ -95,6 +95,21 @@ namespace RammpUIStreamLink
 		return true;
 	}
 
+	/** An INFO's JSON: the version, and whatever Fill adds. The one place INFO is written. */
+	static FString MakeInfoJson(TFunctionRef<void(FJsonObject&)> Fill)
+	{
+		const TSharedRef<FJsonObject> Info = MakeShared<FJsonObject>();
+		Info->SetNumberField(TEXT("version"), RammpUIStream::Version);
+		Fill(*Info);
+		FString							Json;
+		const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&Json);
+		FJsonSerializer::Serialize(Info, Writer);
+		return Json;
+	}
+
+	/** A message of another type than JSON is skipped up to this size (a newer streamer's); past it, the link is broken. */
+	constexpr uint32 MaxOtherMessageBytes = 16 * 1024 * 1024;
+
 	static bool SendMessage(FSocket& Socket, RammpUIStream::EMessage Type, const uint8* Payload, int64 Length)
 	{
 		uint8 Header[RammpUIStream::HeaderSize];
@@ -263,17 +278,17 @@ bool FRammpUIStreamLink::TickGame(float DeltaSeconds)
 	const bool bCapturing = Capture->IsCapturing();
 	if (bInfoDirty.exchange(false) || Size != InfoSize || bCapturing != bInfoCapturing)
 	{
+		if (bInfoCapturing && !bCapturing)
+		{
+			Capture->FreeWhenIdle();
+		}
 		InfoSize = Size;
 		bInfoCapturing = bCapturing;
-		const TSharedRef<FJsonObject> Info = MakeShared<FJsonObject>();
-		Info->SetNumberField(TEXT("version"), RammpUIStream::Version);
-		Info->SetNumberField(TEXT("width"), Size.X);
-		Info->SetNumberField(TEXT("height"), Size.Y);
-		Info->SetBoolField(TEXT("capturing"), bCapturing);
-		FString							Json;
-		const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&Json);
-		FJsonSerializer::Serialize(Info, Writer);
-		QueueInfo(Json);
+		QueueInfo(MakeInfoJson([&](FJsonObject& Info) {
+			Info.SetNumberField(TEXT("width"), Size.X);
+			Info.SetNumberField(TEXT("height"), Size.Y);
+			Info.SetBoolField(TEXT("capturing"), bCapturing);
+		}));
 	}
 
 	const double Now = FPlatformTime::Seconds();
@@ -345,7 +360,8 @@ void FRammpUIStreamLink::ReceiveLoop()
 		{
 			uint32 Words[3];
 			FMemory::Memcpy(Words, Buffer.GetData() + Used, sizeof(Words));
-			if (Words[0] != RammpUIStream::Magic || Words[2] > RammpUIStream::MaxJsonBytes)
+			const bool bJson = Words[1] == static_cast<uint32>(RammpUIStream::EMessage::Json);
+			if (Words[0] != RammpUIStream::Magic || Words[2] > (bJson ? RammpUIStream::MaxJsonBytes : MaxOtherMessageBytes))
 			{
 				bBroken = true;
 				break;
@@ -401,12 +417,9 @@ void FRammpUIStreamLink::Accept()
 		// would each reconnect and take it back, and both sets of viewers would stall every second. A
 		// streamer that has gone has closed its connection (loopback: at once), so a restarted one
 		// gets in. The newcomer is told why, and closed.
-		const TSharedRef<FJsonObject> Refusal = MakeShared<FJsonObject>();
-		Refusal->SetNumberField(TEXT("version"), RammpUIStream::Version);
-		Refusal->SetStringField(TEXT("error"), FString::Printf(TEXT("RammpUI already has a UI streamer (from %s)"), *Existing->Peer));
-		FString							Json;
-		const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&Json);
-		FJsonSerializer::Serialize(Refusal, Writer);
+		const FString	   Json = MakeInfoJson([&](FJsonObject& Info) {
+			 Info.SetStringField(TEXT("error"), FString::Printf(TEXT("RammpUI already has a UI streamer (from %s)"), *Existing->Peer));
+		 });
 		const FTCHARToUTF8 Utf8(*Json);
 		SendMessage(*Socket, RammpUIStream::EMessage::Info, reinterpret_cast<const uint8*>(Utf8.Get()), Utf8.Length());
 		// Closed with what it sent unread, the connection would be reset, which can lose the INFO on the
@@ -444,7 +457,15 @@ void FRammpUIStreamLink::Accept()
 		}
 		else
 		{
-			bInfoDirty = true; // nothing to send it yet: the game thread does on its next tick
+			// No size known yet -- the game thread has not ticked, or is busy loading the first map. The
+			// streamer still hears from RammpUI at once (it waits for an INFO before it does anything,
+			// pings included, and would be dropped as silent), and the game thread sends the real one.
+			PendingInfo = MakeInfoJson([](FJsonObject& Info) {
+				Info.SetNumberField(TEXT("width"), 0);
+				Info.SetNumberField(TEXT("height"), 0);
+				Info.SetBoolField(TEXT("capturing"), false);
+			});
+			bInfoDirty = true;
 		}
 	}
 	bLoggedRefusal = false;
