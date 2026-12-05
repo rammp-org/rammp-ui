@@ -67,7 +67,7 @@ public class RammpUI : ModuleRules
 			if (!string.Equals(Recorded, Version, StringComparison.Ordinal))
 			{
 				System.IO.Directory.CreateDirectory(Path.GetDirectoryName(VersionStamp));
-				File.WriteAllText(VersionStamp, Version);
+				File.WriteAllText(VersionStamp, Version); // UTF-8, as Scripts/WriteVersionStamp.ps1 writes it
 			}
 		}
 		catch (Exception)
@@ -89,6 +89,7 @@ public class RammpUI : ModuleRules
 				WorkingDirectory = Directory_,
 				RedirectStandardOutput = true,
 				RedirectStandardError = true,
+				StandardOutputEncoding = System.Text.Encoding.UTF8, // as Scripts/WriteVersionStamp.ps1 reads it
 				UseShellExecute = false,
 				CreateNoWindow = true,
 			};

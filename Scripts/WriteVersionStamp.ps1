@@ -30,21 +30,36 @@ $ErrorActionPreference = "Stop"
 
 $stamp = Join-Path $ProjectRoot "Intermediate\RammpUIVersion.txt"
 
-# The same command and fallback as RammpUI.Build.cs.
+# The same command, checks and fallback as GitDescribe in RammpUI.Build.cs, read as UTF-8 as it
+# reads it, so both write the same value: one line, without a quote or backslash (it goes into a C++
+# string), else "unknown".
+$utf8 = New-Object System.Text.UTF8Encoding $false
 $version = "unknown"
+$consoleEncoding = $null
 try {
-    $out = & git -C $ProjectRoot describe --tags --always --long 2>$null
-    if ($LASTEXITCODE -eq 0 -and $out) { $version = "$out".Trim() }
+    $consoleEncoding = [Console]::OutputEncoding
+    [Console]::OutputEncoding = $utf8
+} catch {
+    # No console to set: git's output is read in the default encoding.
+}
+try {
+    $out = @(& git -C $ProjectRoot describe --tags --always --long 2>$null)
+    if ($LASTEXITCODE -eq 0 -and $out.Count -eq 1) {
+        $v = "$($out[0])".Trim()
+        if ($v -and $v.IndexOfAny([char[]]'"\') -lt 0) { $version = $v }
+    }
 } catch {
     # No git on the PATH: the build says "unknown" too.
+} finally {
+    if ($consoleEncoding) { try { [Console]::OutputEncoding = $consoleEncoding } catch { } }
 }
 
 $old = $null
-if (Test-Path $stamp) { $old = (Get-Content -Raw $stamp).Trim() }
+if (Test-Path $stamp) { $old = [IO.File]::ReadAllText($stamp, $utf8).Trim() }
 
 if ($old -cne $version) {  # case-sensitive: a tag renamed only in case is a new version
     New-Item -ItemType Directory -Force (Split-Path -Parent $stamp) | Out-Null
-    Set-Content -Path $stamp -Value $version -NoNewline -Encoding ascii
+    [IO.File]::WriteAllText($stamp, $version, $utf8)
     if ($old) { Write-Host "Version $version (was $old): RammpUI rebuilds with it." }
     else { Write-Host "Version $version recorded in $stamp." }
 } else {
