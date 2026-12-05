@@ -143,6 +143,7 @@ void FRammpUIStreamCapture::OnBackBufferReady(SWindow& Window, ISlateViewportPro
 	}
 
 	CollectReadbacks();
+	++Presented;
 
 	// At most fps frames a second, on a schedule rather than a minimum gap: a frame that comes up to a
 	// quarter of a period early still counts, so a window drawn at 30 fps and streamed at 30 keeps
@@ -152,6 +153,7 @@ void FRammpUIStreamCapture::OnBackBufferReady(SWindow& Window, ISlateViewportPro
 	const uint64 Interval = static_cast<uint64>(FMath::Max<int64>(MinIntervalUs.load(), 1));
 	if (NextDueUs != 0 && Now + Interval / 4 < NextDueUs)
 	{
+		++NotDue;
 		return;
 	}
 
@@ -181,6 +183,7 @@ void FRammpUIStreamCapture::OnBackBufferReady(SWindow& Window, ISlateViewportPro
 	}
 	if (!Free)
 	{
+		++AllInFlight;
 		return; // every readback still in flight: the GPU or the streamer is behind, skip this frame
 	}
 
@@ -220,6 +223,7 @@ void FRammpUIStreamCapture::OnBackBufferReady(SWindow& Window, ISlateViewportPro
 	Free->bInFlight = true;
 	Free->Sequence = NextSequence++;
 	Free->CaptureTimeUs = Now;
+	++Captured;
 	// The next frame is due a period after this one was -- or, after a stall, a period from now.
 	NextDueUs = (NextDueUs == 0 || Now > NextDueUs + Interval) ? Now + Interval : NextDueUs + Interval;
 

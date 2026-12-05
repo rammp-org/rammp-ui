@@ -94,6 +94,9 @@ class FakeRammpUI:
         self.received = []
         self.conn = None
         self.accepted = threading.Event()
+        self.reading = threading.Event()  # cleared: stop reading, as a RammpUI whose game thread hangs
+        self.reading.set()
+        self.connections = 0
         threading.Thread(target=self._serve, daemon=True).start()
 
     def _serve(self):
@@ -103,9 +106,11 @@ class FakeRammpUI:
             except OSError:
                 return
             self.conn = conn
+            self.connections += 1
             self.accepted.set()
             buf = b""
             while True:
+                self.reading.wait()
                 try:
                     chunk = conn.recv(65536)
                 except OSError:
@@ -129,6 +134,9 @@ class FakeRammpUI:
 
     def frame(self, w, h, fill):
         self.send(2, struct.pack("<IIIIQQ", w, h, w * 4, 1, 7, 123) + bytes([fill]) * (w * h * 4))
+
+    def raw(self, data):
+        self.conn.sendall(data)
 
     def drop(self):
         self.accepted.clear()
@@ -166,7 +174,8 @@ check("the link connects to RammpUI", ui.accepted.wait(3) and wait_for(lambda: l
 ui.info(540, 960)
 check("RammpUI's window size is taken from INFO", wait_for(lambda: (link.width, link.height) == (540, 960)))
 args = types.SimpleNamespace(fps=24)
-check("appsrc caps are the window's", "width=540,height=960,framerate=24/1" in link.gst_source(args, None))
+check("appsrc caps are the size the stream was sized from",
+      "width=540,height=960,framerate=24/1" in link.gst_source(args, (0, 0, 540, 960)))
 
 src = FakeAppsrc()
 link.attach(types.SimpleNamespace(get_by_name=lambda name: src if name == "rammpui" else None), 24)
@@ -201,6 +210,44 @@ check("asking for frames again, since someone is still watching",
       wait_for(lambda: ui.received.count({"type": "start", "fps": 24}) == 2))
 link.detach()
 check("detach stops the frames", wait_for(lambda: ui.received[-1] == {"type": "stop"}))
+
+# A RammpUI that stops reading must not hold up the caller (the asyncio loop serving the viewers):
+# sends are queued for a thread of their own, moves are dropped first, a release never.
+ui.reading.clear()
+t0 = time.monotonic()
+link.pointer("d", 0.5, 0.5, None)
+for i in range(20000):
+    link.pointer("m", (i % 100) / 100, 0.5, None)
+link.pointer("u", 0.9, 0.9, None)
+dt = time.monotonic() - t0
+check("20000 pointer events with RammpUI not reading take no time", dt < 1.0, f"{dt:.2f} s")
+check("and the queue stays bounded", len(link._outbox) <= rs.LINK_SEND_QUEUE + 2, str(len(link._outbox)))
+before = len(ui.received)
+ui.reading.set()
+check("once RammpUI reads again, the release still arrives",
+      wait_for(lambda: {"type": "pointer", "t": "u", "x": 0.9, "y": 0.9} in ui.received[before:], 5))
+
+# Stopped while RammpUI is away: the reconnect must not ask for frames.
+link.attach(types.SimpleNamespace(get_by_name=lambda name: src), 24)
+wait_for(lambda: ui.received[-1] == {"type": "start", "fps": 24})
+n, before = ui.connections, len(ui.received)
+ui.drop()
+wait_for(lambda: not link.connected)
+link.detach()
+reconnected = wait_for(lambda: ui.connections > n, 5) and wait_for(lambda: link.connected)
+time.sleep(1.0)  # time for a stale start to arrive, if one were sent
+check("no frames asked for after a reconnect once nobody watches",
+      reconnected and {"type": "start", "fps": 24} not in ui.received[before:], str(ui.received[before:]))
+
+# A frame header that asks for ~4 GiB, or rows that are not what the header says: the link is dropped
+# (and comes back), nothing is allocated for it.
+n = ui.connections
+ui.raw(struct.pack("<4sII", b"RUIS", 2, 0xFFFFFFFF) + struct.pack("<IIIIQQ", 65535, 65535, 262140, 1, 0, 0))
+check("a 4 GiB frame header drops the link, and it comes back", wait_for(lambda: ui.connections > n, 5))
+n = ui.connections
+time.sleep(0.2)
+ui.raw(struct.pack("<4sII", b"RUIS", 2, 32 + 100) + struct.pack("<IIIIQQ", 540, 960, 2160, 1, 0, 0) + bytes(100))
+check("a frame whose rows are not what it says drops the link too", wait_for(lambda: ui.connections > n, 5))
 link.close()
 
 print(f"{failed} FAILED" if failed else "UNIT PASSED")

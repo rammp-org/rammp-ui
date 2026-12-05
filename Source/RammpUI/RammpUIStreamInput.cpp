@@ -174,9 +174,16 @@ void FRammpUIStreamInput::Enqueue(const FEvent& Event)
 		Queue.Last() = Event;
 		return;
 	}
-	if (Queue.Num() >= 256)
+	if (Queue.Num() >= MaxQueuedEvents)
 	{
-		return; // a flood: the game thread is stalled, and these would be stale when it came back
+		// A flood (the game thread stalled): moves and wheel steps go first, being stale by now. A
+		// release is always kept -- dropped, a press would stay held, and the remote cursor with it.
+		Queue.RemoveAll([](const FEvent& Queued) { return Queued.Kind == EKind::Move || Queued.Kind == EKind::Wheel; });
+		const bool bTerminal = Event.Kind == EKind::Up || Event.Kind == EKind::Release;
+		if ((Queue.Num() >= MaxQueuedEvents && !bTerminal) || Queue.Num() >= 2 * MaxQueuedEvents)
+		{
+			return; // (twice the bound even for releases: past that it is a client sending nothing else)
+		}
 	}
 	Queue.Add(Event);
 }
@@ -289,7 +296,11 @@ void FRammpUIStreamInput::Tick(const TSharedPtr<SWindow>& Window)
 	}
 	if (!Window.IsValid() || !FSlateApplication::IsInitialized())
 	{
-		return; // no game window yet: nothing to aim at
+		// No game window (yet, or for a moment): nothing to aim at. Kept for when there is one, so a
+		// release is not lost; Enqueue's bound still applies to what follows.
+		FScopeLock ScopeLock(&Lock);
+		Queue.Insert(Events, 0);
+		return;
 	}
 	LastEventSeconds = Now;
 

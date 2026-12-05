@@ -45,6 +45,16 @@ public:
 	void Stop();
 	bool IsCapturing() const { return bCapturing.load(); }
 
+	/** Frames the window presented while capturing (since RammpUI started), and what became of them. For the log. */
+	struct FCounts
+	{
+		uint64 Presented = 0;	// presented while capturing
+		uint64 NotDue = 0;		// skipped: sooner than the fps asked for
+		uint64 AllInFlight = 0; // skipped: every readback still waiting for the GPU
+		uint64 Captured = 0;	// copied and read back
+	};
+	FCounts GetCounts() const { return { Presented.load(), NotDue.load(), AllInFlight.load(), Captured.load() }; }
+
 	/** Game thread: the window to capture -- the game viewport's. Frames of any other window are ignored. */
 	void SetTargetWindow(const SWindow* Window) { TargetWindow.store(Window); }
 
@@ -72,6 +82,10 @@ private:
 	/** Microseconds between frames: 1e6 / fps. */
 	std::atomic<int64>			MinIntervalUs{ 33333 };
 	std::atomic<const SWindow*> TargetWindow{ nullptr };
+	std::atomic<uint64>			Presented{ 0 };
+	std::atomic<uint64>			NotDue{ 0 };
+	std::atomic<uint64>			AllInFlight{ 0 };
+	std::atomic<uint64>			Captured{ 0 };
 
 	// Render thread only.
 	FSlot		   Slots[NumSlots];

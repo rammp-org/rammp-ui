@@ -253,8 +253,10 @@ bool FRammpUIStreamLink::TickGame(float DeltaSeconds)
 	{
 		if (LastStatsSeconds > 0.0)
 		{
-			UE_LOG(LogRammpUIStream, Log, TEXT("UI stream: %llu frames sent, %llu skipped for a newer one (%dx%d)"),
-				FramesSent.load(), FramesDropped.load(), Size.X, Size.Y);
+			const FRammpUIStreamCapture::FCounts Counts = Capture->GetCounts();
+			UE_LOG(LogRammpUIStream, Log,
+				TEXT("UI stream: %llu frames sent, %llu skipped for a newer one (%dx%d); of %llu presented, %llu captured, %llu not due, %llu with every readback in flight"),
+				FramesSent.load(), FramesDropped.load(), Size.X, Size.Y, Counts.Presented, Counts.Captured, Counts.NotDue, Counts.AllInFlight);
 		}
 		LastStatsSeconds = Now;
 	}

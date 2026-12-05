@@ -41,6 +41,8 @@ public:
 	void Shutdown();
 
 	static constexpr int32 MaxWheelSteps = 20;
+	/** Events waiting for the game thread; past this, moves and wheel steps are dropped (never a release). */
+	static constexpr int32 MaxQueuedEvents = 256;
 
 private:
 	enum class EKind : uint8
