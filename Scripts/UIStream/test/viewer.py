@@ -131,6 +131,8 @@ class Viewer:
         self.control_granted = False  # ever, not just at the end (a script releases it)
         self.channel = None
         self.last_sample = None
+        self.recorder = None  # the media bin, once the video arrives
+        self.recorded = threading.Event()  # set when the recording's file has its end (EOS) written
         self.lock = threading.Lock()
         self.pipe = Gst.Pipeline.new("viewer")
         self.webrtc = Gst.ElementFactory.make("webrtcbin", "webrtc")
@@ -215,11 +217,13 @@ class Viewer:
                 + decode +
                 " ! video/x-raw,format=RGB ! appsink name=sink emit-signals=true max-buffers=1 drop=true sync=false")
         if self.args.record:
-            desc += " t. ! queue ! h264parse ! mp4mux faststart=true ! filesink name=recfile"
+            desc += " t. ! queue name=recq ! h264parse ! mp4mux faststart=true ! filesink name=recfile"
         bin_ = Gst.parse_bin_from_description(desc, False)
         if self.args.record:
             # Set as a property, not in the description, where a space in the name would split it.
-            bin_.get_by_name("recfile").set_property("location", self.args.record)
+            recfile = bin_.get_by_name("recfile")
+            recfile.set_property("location", self.args.record)
+            recfile.get_static_pad("sink").add_probe(Gst.PadProbeType.EVENT_DOWNSTREAM, self._on_record_event)
         sinkpad = Gst.GhostPad.new("sink", bin_.get_by_name("depay").get_static_pad("sink"))
         bin_.add_pad(sinkpad)
         self.pipe.add(bin_)
@@ -229,6 +233,19 @@ class Viewer:
         bin_.sync_state_with_parent()
         self.recorder = bin_
         bin_.get_by_name("sink").connect("new-sample", self._on_sample)
+
+    def _on_record_event(self, _pad, info):
+        if info.get_event().type == Gst.EventType.EOS:
+            self.recorded.set()  # mp4mux has written the file's index before passing EOS on
+        return Gst.PadProbeReturn.OK
+
+    def finish_recording(self, timeout=5.0):
+        """Ends the recording branch alone (the pipeline's own EOS stops at webrtcbin's live
+        sources) and waits until the mp4 is finished. True if it was."""
+        if self.recorder is None:
+            return False
+        self.recorder.get_by_name("recq").get_static_pad("sink").send_event(Gst.Event.new_eos())
+        return self.recorded.wait(timeout)
 
     def _on_sample(self, sink):
         sample = sink.emit("pull-sample")
@@ -267,6 +284,9 @@ class Viewer:
             self.channel.emit("send-string", json.dumps({"t": t, "x": round(x, 5), "y": round(y, 5)}))
 
     def run_script(self, script):
+        """Runs the steps; returns the ones that failed (control not granted, a snapshot not saved,
+        a step it doesn't know)."""
+        failed = []
         for step in [s.strip() for s in script.split(";") if s.strip()]:
             word, *rest = step.split()
             if word == "wait":
@@ -277,6 +297,8 @@ class Viewer:
                     if self.control:
                         break
                     time.sleep(0.1)
+                if not self.control:
+                    failed.append(step)
             elif word == "release":
                 time.sleep(0.2)  # input goes over the data channel, this over the WebSocket: let it land first
                 self.ws.send({"type": "control", "want": False})
@@ -302,9 +324,14 @@ class Viewer:
                     self.channel.emit("send-string", json.dumps({"t": "w", "n": k, "x": round(x, 5), "y": round(y, 5)}))
                     n -= k
             elif word == "snap":
-                print(f"snap {rest[0]}: {self.snap(rest[0])}", flush=True)
+                ok = self.snap(rest[0])
+                print(f"snap {rest[0]}: {ok}", flush=True)
+                if not ok:
+                    failed.append(step)
             else:
                 print(f"unknown step {step!r}", flush=True)
+                failed.append(step)
+        return failed
 
 
 def main():
@@ -325,25 +352,28 @@ def main():
     while (v.frames == 0 or (args.script and not v.input_ready())) and time.monotonic() < deadline:
         time.sleep(0.1)
     script_ran = bool(v.frames and args.script and v.input_ready())
+    failed_steps = []
     if script_ran:
-        v.run_script(args.script)
+        failed_steps = v.run_script(args.script)
+        if failed_steps:
+            print(f"steps that failed: {failed_steps}", flush=True)
     elif args.script:
         print("no video or input channel in time: the script did not run", flush=True)
     while time.monotonic() < deadline:
         time.sleep(0.1)
     if args.snapshot:
         v.snap(args.snapshot)
-    if args.record:
-        v.pipe.send_event(Gst.Event.new_eos())  # finish the mp4's index
-        v.pipe.get_bus().timed_pop_filtered(5 * Gst.SECOND, Gst.MessageType.EOS | Gst.MessageType.ERROR)
+    finalized = bool(args.record) and v.finish_recording()
     v.pipe.set_state(Gst.State.NULL)
     v.ws.close()
     print(json.dumps({"frames": v.frames, "size": v.size, "first_frame_s": v.first_frame_at and round(v.first_frame_at, 2),
                       "control_granted": v.control_granted, "events": [e.get("type") for e in v.events][:12]}))
-    recorded = not args.record or (v.errors == 0 and os.path.exists(args.record) and os.path.getsize(args.record) > 0)
+    # A recording counts only if the pipeline had no error and the mp4 was finished (its index written).
+    recorded = not args.record or (finalized and v.errors == 0 and os.path.exists(args.record) and os.path.getsize(args.record) > 0)
     if not recorded:
         print(f"recording failed: {args.record}", flush=True)
-    sys.exit(0 if v.frames and recorded and (script_ran or not args.script) else 1)
+    script_ok = not args.script or (script_ran and not failed_steps)
+    sys.exit(0 if v.frames and recorded and script_ok else 1)
 
 
 if __name__ == "__main__":
