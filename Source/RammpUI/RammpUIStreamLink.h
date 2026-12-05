@@ -42,8 +42,7 @@ private:
 
 	explicit FRammpUIStreamLink(int32 InPort);
 	bool Listen();
-	/** Whether something already listens on Port (another RammpUI). */
-	bool IsPortTaken() const;
+	void CloseOwner();
 	bool TickGame(float DeltaSeconds);
 
 	// Receiver thread.
@@ -62,6 +61,7 @@ private:
 
 	const int32 Port;
 	FSocket*	Listener = nullptr;
+	FSocket*	Owner = nullptr; // a UDP socket on Port: held while this RammpUI owns the port
 
 	TSharedPtr<FRammpUIStreamCapture, ESPMode::ThreadSafe> Capture;
 	TSharedPtr<FRammpUIStreamInput>						   Input;

@@ -105,7 +105,8 @@ class FakeRammpUI:
     """Serves RammpUI's end of the link (Source/RammpUI/RammpUIStreamProtocol.h) on a free port:
     sends INFO and frames when told to, keeps every JSON message the streamer sends."""
 
-    def __init__(self):
+    def __init__(self, info=(1080, 1920)):
+        self.auto_info = info  # what RammpUI sends a streamer first (None: nothing, for a refusal)
         self.server = socket.create_server(("127.0.0.1", 0))
         self.port = self.server.getsockname()[1]
         self.received = []
@@ -124,6 +125,8 @@ class FakeRammpUI:
                 return
             self.conn = conn
             self.connections += 1
+            if self.auto_info:
+                self.info(*self.auto_info)
             self.accepted.set()
             buf = b""
             while True:
@@ -158,7 +161,10 @@ class FakeRammpUI:
 
     def drop(self):
         self.accepted.clear()
-        self.conn.shutdown(socket.SHUT_RDWR)
+        try:
+            self.conn.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass  # the streamer closed its end first
         self.conn.close()
 
 
@@ -243,7 +249,9 @@ for i in range(20000):
 link.pointer("u", 0.9, 0.9, None)
 dt = time.monotonic() - t0
 check("20000 pointer events with RammpUI not reading take no time", dt < 1.0, f"{dt:.2f} s")
-check("and the queue stays bounded", len(link._outbox) <= rs.LINK_SEND_QUEUE + 2, str(len(link._outbox)))
+with link._lock:
+    queued = list(link._outbox)
+check("and the queue stays bounded", len(queued) <= rs.LINK_SEND_QUEUE + 2, str(len(queued)))
 before = len(ui.received)
 ui.reading.set()
 check("once RammpUI reads again, the release still arrives",
@@ -277,9 +285,11 @@ for i in range(4096):
     link.pointer("d" if i % 2 == 0 else "u", 0.5, 0.5, None)
 link.pointer("d", 0.2, 0.2, None)
 link.pointer("u", 0.3, 0.3, None)
-check("4096 presses and releases leave the queue bounded", len(link._outbox) <= rs.LINK_SEND_QUEUE + 1,
-      str(len(link._outbox)))
-check("and never a press without its release", [m for _, m in link._outbox if m.get("t") in ("d", "u")][-1]["t"] == "u")
+with link._lock:
+    queued = list(link._outbox)
+pointer_kinds = [m.get("t") for _, m in queued if m.get("t") in ("d", "u")]
+check("4096 presses and releases leave the queue bounded", len(queued) <= rs.LINK_SEND_QUEUE + 1, str(len(queued)))
+check("and never a press without its release", not pointer_kinds or pointer_kinds[-1] == "u", str(pointer_kinds[-3:]))
 ui.reading.set()
 
 # An INFO that is not what it should be drops the link (which comes back); the reader lives on.
@@ -288,6 +298,13 @@ for bad in (b"[]", b"not json"):
     time.sleep(0.2)
     ui.send(rs.LINK_INFO, bad)
     check(f"a malformed INFO ({bad.decode()}) drops the link, and it comes back", wait_for(lambda: ui.connections > n, 5))
+n, before = ui.connections, len(ui.received)
+link.pointer("m", float("nan"), 0.5, None)
+link.wheel(3, 0.5, float("inf"), None)
+link.pointer("m", 0.25, 0.75, None)
+check("NaN and infinite coordinates are dropped, and the link stays up",
+      wait_for(lambda: {"type": "pointer", "t": "m", "x": 0.25, "y": 0.75} in ui.received[before:])
+      and len(ui.received[before:]) == 1 and ui.connections == n)
 time.sleep(0.2)
 ui.send(rs.LINK_INFO, b'{"width": null, "height": 960}')
 ui.info(600, 800)
@@ -297,14 +314,17 @@ check("an INFO with no width is ignored, and the reader lives on to take the nex
 link.close()
 
 # RammpUI refusing a second streamer: told once, and not hammered.
-ui2 = FakeRammpUI()
+ui2 = FakeRammpUI(info=None)
 refusing = rs.RammpUILink(ui2.port)
+refusing.attach(types.SimpleNamespace(get_by_name=lambda name: FakeAppsrc()), 24)  # someone is watching
 ui2.accepted.wait(3)
 ui2.send(rs.LINK_INFO, json.dumps({"version": 1, "error": "RammpUI already has a UI streamer"}).encode())
+time.sleep(0.5)
 ui2.drop()
 time.sleep(3)
 check("a refused streamer asks again only every 5 s", ui2.connections == 1, str(ui2.connections))
 check("and does not count as connected", not refusing.connected)
+check("and sends RammpUI nothing, not even a start for its viewers", ui2.received == [], str(ui2.received))
 refusing.close()
 
 print(f"{failed} FAILED" if failed else "UNIT PASSED")

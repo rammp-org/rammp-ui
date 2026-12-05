@@ -41,6 +41,7 @@ import hashlib
 import ipaddress
 import json
 import logging
+import math
 import os
 import secrets
 import signal
@@ -262,6 +263,8 @@ class RammpUILink:
 
     def pointer(self, kind: str, x: float, y: float, region):
         """kind 'd' (down), 'm' (move) or 'u' (up); x, y in 0..1 of the stream (all of RammpUI's window)."""
+        if not (math.isfinite(x) and math.isfinite(y)):
+            return  # NaN is not JSON: RammpUI would drop the link over it
         if kind == "d":
             self.button_down = True
         elif kind == "u":
@@ -270,6 +273,8 @@ class RammpUILink:
 
     def wheel(self, steps: int, x: float, y: float, region):
         """Scroll at x, y: positive steps scroll down (the content moves up), as XDisplay.wheel."""
+        if not (math.isfinite(x) and math.isfinite(y)):
+            return
         steps = max(-self.MAX_WHEEL_STEPS, min(self.MAX_WHEEL_STEPS, int(steps)))
         if steps:
             self._post({"type": "wheel", "n": steps, "x": min(max(x, 0.0), 1.0), "y": min(max(y, 0.0), 1.0)})
@@ -341,7 +346,10 @@ class RammpUILink:
                 sock = self._sock if generation == self._generation else None
             if sock is None:
                 continue  # queued for a connection that has gone
-            data = json.dumps(msg, separators=(",", ":")).encode()
+            try:
+                data = json.dumps(msg, separators=(",", ":"), allow_nan=False).encode()
+            except ValueError:
+                continue  # not JSON RammpUI can read: not sent
             try:
                 sock.sendall(LINK_HEADER.pack(LINK_MAGIC, LINK_JSON, len(data)) + data)
             except OSError:
@@ -363,14 +371,6 @@ class RammpUILink:
             waiting_logged = False
             sock.settimeout(None)
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            with self._lock:
-                self._generation += 1
-                self._sock = sock
-                self._outbox.clear()
-                if self._fps:  # RammpUI came back while someone is watching: ask again
-                    self._post_locked({"type": "start", "fps": self._fps})
-            self.connected = True
-            log.info("connected to %s", self.name)
             retry_in = 1.0
             try:
                 self._read(sock)
@@ -394,6 +394,11 @@ class RammpUILink:
             self.connected = False
             self.button_down = False
             try:
+                # Both ways first: a close alone does not wake a sendall the sender thread is blocked in.
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
                 sock.close()
             except OSError:
                 pass
@@ -402,9 +407,24 @@ class RammpUILink:
                     log.info("RammpUI's stream link closed; reconnecting")
                 self._stop.wait(retry_in)
 
+    def _accepted(self, sock):
+        """RammpUI's first INFO without an error: this streamer has the link. Only now is it open for
+        sending -- a refused streamer sends nothing, so RammpUI can close it cleanly -- and are frames asked
+        for again if someone is watching."""
+        with self._lock:
+            self._generation += 1
+            self._sock = sock
+            self._outbox.clear()
+            if self._fps:  # RammpUI came back while someone is watching: ask again
+                self._post_locked({"type": "start", "fps": self._fps})
+        self.connected = True
+        log.info("connected to %s", self.name)
+
     def _read(self, sock):
         header = bytearray(LINK_HEADER.size)
         frame_header = bytearray(LINK_FRAME.size)
+        rows = bytearray()  # reused while frames keep their size: no allocation a frame
+        accepted = False
         while not self._stop.is_set():
             _recv_exactly(sock, header)
             magic, kind, length = LINK_HEADER.unpack(header)
@@ -421,16 +441,18 @@ class RammpUILink:
                 if not (0 < width <= LINK_MAX_SIDE and 0 < height <= LINK_MAX_SIDE and stride * height == rows_length):
                     raise ValueError(f"a frame that is not what it says ({width}x{height}, stride {stride}, "
                                      f"{rows_length} bytes)")
-                rows = bytearray(rows_length)
+                if len(rows) != rows_length:
+                    rows = bytearray(rows_length)
                 _recv_exactly(sock, rows)
                 if fmt != LINK_BGRA8 or stride < width * 4:
                     log.warning("RammpUI sent a frame this streamer cannot read (format %d, %dx%d, stride %d)",
                                 fmt, width, height, stride)
                     continue
                 if stride != width * 4:  # not from RammpUI today: its rows are packed
-                    rows = b"".join(rows[y * stride:y * stride + width * 4] for y in range(height))
-                # bytes, not the bytearray: PyGObject wraps bytes ~100x faster.
-                self._push(bytes(rows), width, height)
+                    packed = b"".join(rows[y * stride:y * stride + width * 4] for y in range(height))
+                else:
+                    packed = bytes(rows)  # bytes, not the bytearray: PyGObject wraps bytes ~100x faster
+                self._push(packed, width, height)
             else:
                 if length > LINK_MAX_MESSAGE_BYTES:
                     raise ValueError(f"a {length}-byte message")
@@ -449,6 +471,9 @@ class RammpUILink:
                     if 0 < w <= LINK_MAX_SIDE and 0 < h <= LINK_MAX_SIDE and (w, h) != (self.width, self.height):
                         log.info("RammpUI's window is %dx%d", w, h)
                         self.width, self.height = w, h
+                    if not accepted:
+                        accepted = True
+                        self._accepted(sock)
                 # Anything else: a newer RammpUI's message, ignored.
 
 
@@ -544,6 +569,15 @@ class Streamer:
         self._broadcast_due = False
 
     # -- pipeline life ------------------------------------------------------
+
+    def planned_size(self) -> tuple[int, int]:
+        """The stream's size: the running pipeline's, else the one the next would have. Read-only, so
+        any thread may ask (the pipeline's own sizes are the GLib thread's)."""
+        if self.pipeline is not None:
+            return self.out_w, self.out_h
+        w, h = (self.screen.width, self.screen.height) if not self.args.region else \
+            tuple(int(v) for v in self.args.region.split(","))[2:]
+        return (max(2, int(round(w * self.args.scale / 2)) * 2), max(2, int(round(h * self.args.scale / 2)) * 2))
 
     def _size_outputs(self):
         """The region streamed and the stream's size, from the screen's size now (RammpUI's window is
@@ -1197,10 +1231,9 @@ class Server:
                 send({"type": "error", "message": "The video could not connect. Check this device is on the robot's network, and that the browser allows WebRTC (Vivaldi and Brave can block it)"})
                 close()
         timer = loop.call_later(self.args.connect_timeout, give_up)
-        if s.pipeline is None:
-            s._size_outputs()  # RammpUI's window may have been told since the last stream
+        hello_w, hello_h = s.planned_size()
         send({"type": "hello", "id": vid, "control_allowed": bool(self.args.control and s.screen.can_inject),
-              "width": s.out_w, "height": s.out_h})
+              "width": hello_w, "height": hello_h})
         s.add_viewer(viewer)
         s.broadcast_viewers()
         try:

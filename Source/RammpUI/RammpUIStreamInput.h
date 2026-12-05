@@ -61,6 +61,8 @@ private:
 	};
 
 	void Enqueue(const FEvent& Event);
+	/** Puts events Tick took back at the front -- unless a Release has cancelled them since. */
+	void Requeue(const FEvent* Events, int32 Num, uint32 TakenAt);
 	/** Game thread: where Pos (0..1) is on the screen, in Slate's screen pixels. */
 	static FVector2D ToScreen(const SWindow& Window, const FVector2D& Pos);
 	void			 Wrap(const TSharedPtr<SWindow>& Window);
@@ -70,6 +72,7 @@ private:
 
 	FCriticalSection Lock;
 	TArray<FEvent>	 Queue;
+	uint32			 Cancellations = 0; // under Lock: one more at each Release
 
 	// Game thread only.
 	TSharedPtr<FRammpUIStreamApplication> Wrapper;

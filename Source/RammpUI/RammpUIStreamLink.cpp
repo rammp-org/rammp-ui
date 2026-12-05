@@ -3,6 +3,7 @@
 #include "RammpUIStreamLink.h"
 
 #include "Common/TcpSocketBuilder.h"
+#include "Common/UdpSocketBuilder.h"
 #include "Dom/JsonObject.h"
 #include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
@@ -151,11 +152,14 @@ FRammpUIStreamLink::~FRammpUIStreamLink()
 
 bool FRammpUIStreamLink::Listen()
 {
-	// One RammpUI per port. The listener is reusable, so a RammpUI restarted moments after the last
-	// one still binds through the old connections' TIME_WAIT -- but on Linux and macOS UE's reuse is
-	// SO_REUSEPORT as well, which would let a second RammpUI bind the same port without an error and
-	// share the streamer's connections with the first. So: is one listening already?
-	if (IsPortTaken())
+	// One RammpUI per port, decided atomically: a UDP socket bound to the same port number, without
+	// reuse, is the token -- only one process can hold it, it goes with the process however that ends,
+	// and UDP has no TIME_WAIT. The TCP listener itself is reusable, so a RammpUI restarted moments
+	// after the last one binds through the old connections' TIME_WAIT; but on Linux and macOS UE's reuse
+	// is SO_REUSEPORT as well, which on its own would let a second RammpUI bind the port and share the
+	// streamer's connections with the first.
+	Owner = FUdpSocketBuilder(TEXT("RammpUIStreamOwner")).BoundToEndpoint(FIPv4Endpoint(FIPv4Address(127, 0, 0, 1), Port)).Build();
+	if (!Owner)
 	{
 		UE_LOG(LogRammpUIStream, Warning, TEXT("UI stream link: another RammpUI is already streaming on 127.0.0.1:%d; the UI streamer cannot capture this one (-RammpUIStreamPort=<another> to run both)"), Port);
 		return false;
@@ -170,28 +174,22 @@ bool FRammpUIStreamLink::Listen()
 				   .Build();
 	if (!Listener)
 	{
-		UE_LOG(LogRammpUIStream, Warning, TEXT("UI stream link: cannot listen on 127.0.0.1:%d (another RammpUI?); the UI streamer cannot capture this one"), Port);
+		UE_LOG(LogRammpUIStream, Warning, TEXT("UI stream link: cannot listen on 127.0.0.1:%d (another program has it); the UI streamer cannot capture this one"), Port);
+		CloseOwner();
 		return false;
 	}
 	UE_LOG(LogRammpUIStream, Log, TEXT("UI stream link listening on 127.0.0.1:%d"), Port);
 	return true;
 }
 
-bool FRammpUIStreamLink::IsPortTaken() const
+void FRammpUIStreamLink::CloseOwner()
 {
-	ISocketSubsystem* Sockets = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM);
-	FSocket*		  Probe = FTcpSocketBuilder(TEXT("RammpUIStreamProbe")).AsNonBlocking().Build();
-	if (!Probe)
+	if (Owner)
 	{
-		return false;
+		Owner->Close();
+		ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM)->DestroySocket(Owner);
+		Owner = nullptr;
 	}
-	// Non-blocking, with a short wait: on Windows a refused connection can take seconds to say so.
-	Probe->Connect(*FIPv4Endpoint(FIPv4Address(127, 0, 0, 1), Port).ToInternetAddr());
-	Probe->Wait(ESocketWaitConditions::WaitForWrite, FTimespan::FromMilliseconds(250));
-	const bool bTaken = Probe->GetConnectionState() == SCS_Connected;
-	Probe->Close();
-	Sockets->DestroySocket(Probe);
-	return bTaken;
 }
 
 void FRammpUIStreamLink::Shutdown()
@@ -238,6 +236,7 @@ void FRammpUIStreamLink::Shutdown()
 		ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM)->DestroySocket(Listener);
 		Listener = nullptr;
 	}
+	CloseOwner();
 }
 
 // ── game thread ──────────────────────────────────────────────
@@ -398,7 +397,16 @@ void FRammpUIStreamLink::Accept()
 		FJsonSerializer::Serialize(Refusal, Writer);
 		const FTCHARToUTF8 Utf8(*Json);
 		SendMessage(*Socket, RammpUIStream::EMessage::Info, reinterpret_cast<const uint8*>(Utf8.Get()), Utf8.Length());
-		Socket->Shutdown(ESocketShutdownMode::ReadWrite);
+		// Closed with what it sent unread, the connection would be reset, which can lose the INFO on the
+		// way: read it away first (it is a streamer's few bytes, if anything), then end it.
+		uint8  Discard[1024];
+		uint32 Pending = 0;
+		int32  Read = 0;
+		for (int32 Guard = 0; Guard < 64 && Socket->HasPendingData(Pending) && Pending > 0; ++Guard)
+		{
+			Socket->Recv(Discard, sizeof(Discard), Read);
+		}
+		Socket->Shutdown(ESocketShutdownMode::Write);
 		if (!bLoggedRefusal)
 		{
 			UE_LOG(LogRammpUIStream, Warning, TEXT("UI streamer from %s refused: %s is connected (logged once while it is)"), *Conn->Peer, *Existing->Peer);
@@ -422,9 +430,12 @@ void FRammpUIStreamLink::Accept()
 		{
 			PendingInfo = LastInfo;
 		}
+		else
+		{
+			bInfoDirty = true; // nothing to send it yet: the game thread does on its next tick
+		}
 	}
 	bLoggedRefusal = false;
-	bInfoDirty = true;
 	SendWake->Trigger();
 	UE_LOG(LogRammpUIStream, Log, TEXT("UI streamer connected from %s"), *Conn->Peer);
 }
@@ -465,15 +476,23 @@ bool FRammpUIStreamLink::HandleMessage(uint32 Type, const TArray<uint8>& Payload
 	{
 		Input->Release();
 	}
-	else if (Kind == TEXT("start"))
+	else if (Kind == TEXT("start") || Kind == TEXT("stop"))
 	{
-		int32 Fps = 30;
-		Message->TryGetNumberField(TEXT("fps"), Fps);
-		Capture->Start(Fps);
-	}
-	else if (Kind == TEXT("stop"))
-	{
-		Capture->Stop();
+		{
+			// A frame still waiting to be sent was read back before this: not the new capture's.
+			FScopeLock Lock(&Mutex);
+			PendingFrame.Reset();
+		}
+		if (Kind == TEXT("start"))
+		{
+			int32 Fps = 30;
+			Message->TryGetNumberField(TEXT("fps"), Fps);
+			Capture->Start(Fps);
+		}
+		else
+		{
+			Capture->Stop();
+		}
 	}
 	return true;
 }
@@ -499,7 +518,7 @@ void FRammpUIStreamLink::Disconnect(const TCHAR* Why)
 
 void FRammpUIStreamLink::SendLoop()
 {
-	TSharedPtr<FConnection, ESPMode::ThreadSafe> Failed; // the connection a send failed on, not retried
+	TWeakPtr<FConnection, ESPMode::ThreadSafe> Failed; // the connection a send failed on, not retried (weak: it closes when dropped)
 	while (!bStopping)
 	{
 		SendWake->Wait(FTimespan::FromMilliseconds(100));
@@ -514,7 +533,7 @@ void FRammpUIStreamLink::SendLoop()
 			PendingFrame.Reset();
 			PendingInfo.Reset();
 		}
-		if (!Conn || Conn == Failed)
+		if (!Conn || Conn == Failed.Pin())
 		{
 			continue;
 		}

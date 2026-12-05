@@ -101,7 +101,7 @@ def main():
             with send_lock:
                 conn.sendall(HEADER.pack(LINK_MAGIC, kind, len(payload)) + payload)
 
-        def frames():
+        def frames(alive=alive, send=send):  # this connection's, not the next one's (late binding)
             seq = 0
             while alive.is_set():
                 fps = state["fps"]

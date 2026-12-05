@@ -163,7 +163,22 @@ void FRammpUIStreamInput::Wheel(int32 Steps, float X, float Y)
 
 void FRammpUIStreamInput::Release()
 {
-	Enqueue({ EKind::Release, FVector2D::ZeroVector, 0 });
+	// The controller has gone, or given up control: what it still had queued is cancelled -- its clicks
+	// must not go on landing after it -- and a release lets go of whatever it held.
+	FScopeLock ScopeLock(&Lock);
+	Queue.Reset();
+	Queue.Add({ EKind::Release, FVector2D::ZeroVector, 0 });
+	++Cancellations;
+}
+
+void FRammpUIStreamInput::Requeue(const FEvent* Events, int32 Num, uint32 TakenAt)
+{
+	FScopeLock ScopeLock(&Lock);
+	if (Cancellations == TakenAt)
+	{
+		Queue.Insert(Events, Num, 0);
+	}
+	// else: cancelled since they were taken; dropped with the rest
 }
 
 void FRammpUIStreamInput::Enqueue(const FEvent& Event)
@@ -282,6 +297,7 @@ void FRammpUIStreamInput::Tick(const TSharedPtr<SWindow>& Window)
 {
 	check(IsInGameThread());
 	TArray<FEvent> Events;
+	uint32		   TakenAt = 0;
 	{
 		FScopeLock ScopeLock(&Lock);
 		// Up to and including the first press or release: the next one waits for the next frame.
@@ -295,6 +311,7 @@ void FRammpUIStreamInput::Tick(const TSharedPtr<SWindow>& Window)
 			}
 		}
 		Events.Append(Queue.GetData(), Take);
+		TakenAt = Cancellations;
 		Queue.RemoveAt(0, Take, EAllowShrinking::No);
 	}
 
@@ -311,8 +328,7 @@ void FRammpUIStreamInput::Tick(const TSharedPtr<SWindow>& Window)
 	{
 		// No game window (yet, or for a moment): nothing to aim at. Kept for when there is one, so a
 		// release is not lost; Enqueue's bound still applies to what follows.
-		FScopeLock ScopeLock(&Lock);
-		Queue.Insert(Events, 0);
+		Requeue(Events.GetData(), Events.Num(), TakenAt);
 		return;
 	}
 	LastEventSeconds = Now;
@@ -340,8 +356,7 @@ void FRammpUIStreamInput::Tick(const TSharedPtr<SWindow>& Window)
 		Slate.OnMouseMove(); // Slate reads the position from the (remote) cursor
 		if (Event.Kind == EKind::Down && !ReadyToPress(*Window, Now))
 		{
-			FScopeLock ScopeLock(&Lock);
-			Queue.Insert(Events.GetData() + Index, Events.Num() - Index, 0);
+			Requeue(Events.GetData() + Index, Events.Num() - Index, TakenAt);
 			return;
 		}
 		if (Event.Kind == EKind::Down && bMoved)
@@ -349,8 +364,7 @@ void FRammpUIStreamInput::Tick(const TSharedPtr<SWindow>& Window)
 			// A tap arrives as a press where the pointer has not been. As a real mouse's, the pointer
 			// gets there a frame before the press: pressed in the frame it arrived, the first tap after
 			// RammpUI started was lost (seen on a Mac), and moving first a frame early fixed it.
-			FScopeLock ScopeLock(&Lock);
-			Queue.Insert(Events.GetData() + Index, Events.Num() - Index, 0);
+			Requeue(Events.GetData() + Index, Events.Num() - Index, TakenAt);
 			return;
 		}
 		switch (Event.Kind)
