@@ -142,7 +142,7 @@ function toPicture(e) {
 // TOUCH_WAIT ms before it presses: a second finger landing in that time makes the gesture a
 // two-finger scroll, sent as wheel steps, without a press (which would click what was under the
 // first finger). One finger still taps, drags sliders and orbits the 3D view, as on the device.
-const TOUCH_WAIT = 90, SCROLL_STEP_PX = 40, WHEEL_STEP = 100;
+const TOUCH_WAIT = 90, TOUCH_SLOP = 6, SCROLL_STEP_PX = 40, WHEEL_STEP = 100;
 const MAX_WHEEL = 20;  // the streamer's limit for one wheel message: bigger scrolls go as several
 // down: the button is held on the robot, by pointer downId (a mouse, or the finger that pressed).
 let down = false, downId = null, pendingMove = null, pendingDown = null, pendingTimer = 0, scroll = null, wheelAcc = 0;
@@ -191,7 +191,7 @@ video.addEventListener("pointerdown", (e) => {
     if (touches.size) return;
     touches.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
     video.setPointerCapture(e.pointerId);
-    pendingDown = { id: e.pointerId, p };
+    pendingDown = { id: e.pointerId, p, x: e.clientX, y: e.clientY };
     pendingTimer = setTimeout(pressPending, TOUCH_WAIT);
     return;
   }
@@ -214,7 +214,8 @@ video.addEventListener("pointermove", (e) => {
       if (n && scroll.at) { sendWheel(n, scroll.at); scroll.acc += n * SCROLL_STEP_PX; }
       return;
     }
-    if (pendingDown && pendingDown.id === e.pointerId) pressPending();  // moving: a drag, from where it began
+    // Moving (more than a finger's jitter, which some screens report as moves): a drag, from where it began.
+    if (pendingDown && pendingDown.id === e.pointerId && Math.hypot(e.clientX - pendingDown.x, e.clientY - pendingDown.y) > TOUCH_SLOP) pressPending();
   }
   if (!down || e.pointerId !== downId) return;
   const p = toPicture(e); if (!p) return;
