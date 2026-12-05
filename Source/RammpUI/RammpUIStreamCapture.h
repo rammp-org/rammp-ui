@@ -1,0 +1,82 @@
+// RammpUIStreamCapture.h
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "RHIFwd.h"
+#include "Templates/SharedPointer.h"
+
+#include <atomic>
+
+class FRHIGPUTextureReadback;
+class ISlateViewportProvider;
+class SWindow;
+
+/**
+ * Reads back the frames RammpUI's game window presents -- the 3D view and the UI over it, exactly
+ * what the screen shows -- for the UI streamer (RammpUIStreamProtocol.h). The same with a window or
+ * without one (-RenderOffScreen): it takes the window's back buffer from Slate, not the screen.
+ *
+ * Nothing is read back until Start, and nothing after Stop. While capturing, a frame is copied on
+ * the GPU at most Fps times a second and read back asynchronously (a few frames in flight), so the
+ * render thread never waits for the GPU; a frame whose readback is still in flight when the next is
+ * due is skipped, not queued. A back buffer that is not BGRA8 (A2B10G10R10, the desktop default) is
+ * converted on the GPU first.
+ */
+class FRammpUIStreamCapture : public TSharedFromThis<FRammpUIStreamCapture, ESPMode::ThreadSafe>
+{
+public:
+	/** A FRAME message's payload: the frame header and the rows (RammpUIStreamProtocol.h). */
+	using FFrame = TSharedRef<TArray<uint8>, ESPMode::ThreadSafe>;
+	/** Called on the render thread with each frame read back. */
+	using FOnFrame = TFunction<void(const FFrame&)>;
+
+	explicit FRammpUIStreamCapture(FOnFrame InOnFrame);
+	~FRammpUIStreamCapture();
+
+	/** Game thread: hooks Slate's back buffer. Call once, after construction (it needs a shared ref). */
+	void Register();
+	/** Game thread: unhooks it. Frames still in flight are dropped. */
+	void Unregister();
+
+	/** Any thread: capture at most Fps frames a second (again with another Fps: change it). */
+	void Start(int32 Fps);
+	/** Any thread: stop capturing. */
+	void Stop();
+	bool IsCapturing() const { return bCapturing.load(); }
+
+	/** Game thread: the window to capture -- the game viewport's. Frames of any other window are ignored. */
+	void SetTargetWindow(const SWindow* Window) { TargetWindow.store(Window); }
+
+private:
+	struct FSlot
+	{
+		TUniquePtr<FRHIGPUTextureReadback> Readback;
+		FIntPoint						   Size = FIntPoint::ZeroValue;
+		bool							   bInFlight = false;
+		uint64							   Sequence = 0;
+		uint64							   CaptureTimeUs = 0;
+	};
+	static constexpr int32 NumSlots = 3;
+
+	/** Render thread, every frame Slate presents. */
+	void OnBackBufferReady(SWindow& Window, ISlateViewportProvider& ViewportProvider);
+	/** Render thread: hands on every readback that has landed. */
+	void CollectReadbacks();
+	/** Render thread: drops every readback (stopped, or the size changed). */
+	void ResetSlots();
+
+	FOnFrame		  OnFrame;
+	FDelegateHandle	  DelegateHandle;
+	std::atomic<bool> bCapturing{ false };
+	/** Microseconds between frames: 1e6 / fps. */
+	std::atomic<int64>			MinIntervalUs{ 33333 };
+	std::atomic<const SWindow*> TargetWindow{ nullptr };
+
+	// Render thread only.
+	FSlot		   Slots[NumSlots];
+	FTextureRHIRef Converted;	  // the BGRA8 copy of a back buffer of another format
+	uint64		   NextDueUs = 0; // when the next frame is due (0: the next one is)
+	uint64		   NextSequence = 0;
+	bool		   bLoggedFormat = false;
+};
