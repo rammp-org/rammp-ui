@@ -247,6 +247,17 @@ The selected object (`selected_instance_id`) is drawn in amber on every surface,
 the others are dimmed. A box can fade or disappear as its object goes unseen (**Keep
 boxes after last seen**).
 
+**The depth sheet** (`ARammsDepthSheet`, a prototype) builds geometry from the depth
+stream instead of projecting onto it. At up to a few rebuilds a second it unprojects
+every few depth pixels through the camera's intrinsics and pose into a triangle mesh
+(a `UDynamicMeshComponent`, built on a worker thread), drops triangles that span a
+jump in depth, and fits near objects with upright boxes that it tracks between
+rebuilds. It can remember the background behind them and paint the camera's image
+on the mesh. It is off by default: `Ramms.DepthSheet [1|0|toggle]` in the console, or
+`SetDepthSheetsEnabled` from a button, spawns one if the level has none. Off releases
+the depth it asked for, so it costs nothing when hidden. It is the step before fusing
+frames into a volume (TSDF).
+
 ## Startup
 
 1. **`RammpUIStartup`** adds `-RCWebControlEnable`. Remote Control's HTTP server

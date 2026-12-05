@@ -82,6 +82,31 @@ recordings were played into it: the fisheyes through rammp-ui-bridge, the scene 
 and detections with `ramms-bag`. Settings (projection, depth limits, point cloud
 style, detections, zoom without a pinch, interface size) appear in the browser clip.</sub>
 
+### In progress: the scene, built from depth
+
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <img src="doc/images/readme/depthsheet.webp" width="100%" alt="The depth sheet on the Jetson: the scene camera's depth as a mesh painted with its image, and the near fridge and table fitted with grey boxes, as the view slowly turns behind the chair">
+    </td>
+    <td valign="top">
+      <b>The depth sheet,</b> by <a href="https://github.com/RyanLaleyGames">Ryan Laley</a>,
+      is the first step towards a lasting 3D model of what is around the chair. A few
+      times a second it turns the depth camera's newest frame into a triangle mesh,
+      painted with the camera's image, and drops the triangles that span a jump in
+      depth. Near objects are fitted with upright boxes, followed from frame to frame
+      and kept for a while when something hides them, and the background is
+      remembered behind them. It is a prototype and off by default: turn it on with
+      <code>Ramms.DepthSheet 1</code> in a Development build's console (or
+      <code>-ExecCmds="Ramms.DepthSheet 1"</code>). Settings › <i>Camera image on the 3D
+      scene</i> paints it or leaves it plain. Next is fusing frames into a volume (TSDF).
+      <br><br>
+      <sub>Recorded from a Development build on the Jetson, with the same recording
+      played in.</sub>
+    </td>
+  </tr>
+</table>
+
 ## What's inside
 
 **For the operator**
