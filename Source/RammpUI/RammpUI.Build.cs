@@ -15,6 +15,10 @@ public class RammpUI : ModuleRules
 
 		PrivateDependencyModuleNames.AddRange(new string[] { "EngineSettings", "RammsUI" }); // RammsUI: IRammsCameraZoom (RammpCameraZoom), URammsUserSettings (RammpOrbitPoint)
 
+		// The UI streamer's link (RammpUIStreamLink): Slate's back buffer read back on the GPU
+		// (RammpUIStreamCapture), the pointer applied through Slate (RammpUIStreamInput), over a local socket.
+		PrivateDependencyModuleNames.AddRange(new string[] { "ApplicationCore", "Slate", "SlateCore", "RHI", "RenderCore", "Renderer", "Sockets", "Networking" });
+
 		// The build's version is the repository's own: `git describe --tags --always --long`, e.g.
 		// v0.2.3-52-g0856dde (the last tag, commits since it, and the commit). FRammpUIModule puts it in
 		// UGeneralProjectSettings::ProjectVersion at startup, which is what the settings panel shows.
