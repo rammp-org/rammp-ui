@@ -51,7 +51,7 @@ function describe() {
 }
 function setControl(active) {
   controlling = active;
-  if (!active) { down = false; pendingMove = null; }  // the streamer has let go of the button
+  if (!active) { down = false; pendingMove = null; resetInput(); }  // the streamer has let go of the button
   controlBtn.setAttribute("aria-pressed", String(active));
   stage.classList.toggle("control", active);
   if (pc && pc.connectionState === "connected") describe();
@@ -138,25 +138,101 @@ function toPicture(e) {
   const x = (e.clientX - r.left - (r.width - w) / 2) / w, y = (e.clientY - r.top - (r.height - h) / 2) / h;
   return { x, y, inside: x >= 0 && x <= 1 && y >= 0 && y <= 1 };
 }
-let down = false, pendingMove = null;
+// Input. A mouse goes straight through (press, drags, release) and its wheel scrolls. A finger waits
+// TOUCH_WAIT ms before it presses: a second finger landing in that time makes the gesture a
+// two-finger scroll, sent as wheel steps, without a press (which would click what was under the
+// first finger). One finger still taps, drags sliders and orbits the 3D view, as on the device.
+const TOUCH_WAIT = 90, TOUCH_SLOP = 6, SCROLL_STEP_PX = 40, WHEEL_STEP = 100;
+const MAX_WHEEL = 20;  // the streamer's limit for one wheel message: bigger scrolls go as several
+// down: the button is held on the robot, by pointer downId (a mouse, or the finger that pressed).
+let down = false, downId = null, pendingMove = null, pendingDown = null, pendingTimer = 0, scroll = null, wheelAcc = 0;
+const touches = new Map();  // pointerId -> {clientX, clientY} of each finger on the picture
 function send(t, p) {
   if (channel && channel.readyState === "open") channel.send(JSON.stringify({ t, x: +p.x.toFixed(5), y: +p.y.toFixed(5) }));
 }
+function sendWheel(n, p) {
+  if (!channel || channel.readyState !== "open") return;
+  while (n) {
+    const k = Math.max(-MAX_WHEEL, Math.min(MAX_WHEEL, n));
+    channel.send(JSON.stringify({ t: "w", n: k, x: +p.x.toFixed(5), y: +p.y.toFixed(5) }));
+    n -= k;
+  }
+}
+function press(p, id) { down = true; downId = id; send("d", p); }
+function pressPending() {
+  clearTimeout(pendingTimer);
+  if (!pendingDown) return;
+  const { p, id } = pendingDown; pendingDown = null; press(p, id);
+}
+function cancelPending() { clearTimeout(pendingTimer); pendingDown = null; }
+function midpoint() {
+  const [a, b] = [...touches.values()];
+  return { clientX: (a.clientX + b.clientX) / 2, clientY: (a.clientY + b.clientY) / 2 };
+}
+function resetInput() {
+  cancelPending(); downId = null; scroll = null; touches.clear(); wheelAcc = 0;
+}
 video.addEventListener("pointerdown", (e) => {
-  if (!controlling || down || !e.isPrimary) return;
+  if (!controlling) return;
+  if (e.pointerType === "touch") {
+    e.preventDefault();
+    // Only fingers that take part are tracked: one landing on the picture, as the first of a gesture
+    // or as the second within the wait. Others (on the letterbox, a third, any mid-drag or
+    // mid-scroll) are ignored, and never become one of the scroll's two.
+    const p = toPicture(e);
+    if (!p || !p.inside || down || scroll) return;
+    if (touches.size === 1 && pendingDown) {
+      // A second finger before the first pressed: scroll instead.
+      touches.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
+      cancelPending();
+      const m = midpoint(); scroll = { y: m.clientY, acc: 0, at: toPicture(m) };
+      return;
+    }
+    if (touches.size) return;
+    touches.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
+    video.setPointerCapture(e.pointerId);
+    pendingDown = { id: e.pointerId, p, x: e.clientX, y: e.clientY };
+    pendingTimer = setTimeout(pressPending, TOUCH_WAIT);
+    return;
+  }
+  if (down || !e.isPrimary) return;
   const p = toPicture(e);
   if (!p || !p.inside) return;
-  down = true; video.setPointerCapture(e.pointerId); e.preventDefault(); send("d", p);
+  video.setPointerCapture(e.pointerId); e.preventDefault(); press(p, e.pointerId);
 });
 video.addEventListener("pointermove", (e) => {
-  if (!controlling || !down || !e.isPrimary) return;
+  if (!controlling) return;
+  if (e.pointerType === "touch" && touches.has(e.pointerId)) {
+    touches.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
+    if (scroll) {
+      e.preventDefault();
+      if (touches.size < 2) return;
+      const y = midpoint().clientY;
+      scroll.acc += y - scroll.y; scroll.y = y;
+      // Fingers moving up scroll down, as on a touchscreen: the content follows them.
+      const n = Math.trunc(-scroll.acc / SCROLL_STEP_PX);
+      if (n && scroll.at) { sendWheel(n, scroll.at); scroll.acc += n * SCROLL_STEP_PX; }
+      return;
+    }
+    // Moving (more than a finger's jitter, which some screens report as moves): a drag, from where it began.
+    if (pendingDown && pendingDown.id === e.pointerId && Math.hypot(e.clientX - pendingDown.x, e.clientY - pendingDown.y) > TOUCH_SLOP) pressPending();
+  }
+  if (!down || e.pointerId !== downId) return;
   const p = toPicture(e); if (!p) return;
   if (!pendingMove) requestAnimationFrame(() => { if (pendingMove) send("m", pendingMove); pendingMove = null; });
   pendingMove = p; e.preventDefault();
 });
 const up = (e) => {
-  if (!down || !e.isPrimary) return;
-  down = false; pendingMove = null;
+  if (e.pointerType === "touch") {
+    touches.delete(e.pointerId);
+    if (scroll) { if (touches.size < 2) scroll = null; e.preventDefault(); return; }
+    if (pendingDown && pendingDown.id === e.pointerId) {
+      if (e.type !== "pointerup") { cancelPending(); return; }  // cancelled before it pressed: nothing to undo
+      pressPending();  // a tap: press, then let go below
+    }
+  }
+  if (!down || e.pointerId !== downId) return;
+  down = false; downId = null; pendingMove = null;
   const p = toPicture(e) || { x: 0, y: 0 }; send("u", p); e.preventDefault();
 };
 video.addEventListener("pointerup", up);
@@ -165,6 +241,17 @@ video.addEventListener("pointercancel", up);
 // too, rather than leave the button held on the robot.
 video.addEventListener("lostpointercapture", up);
 video.addEventListener("contextmenu", (e) => controlling && e.preventDefault());
+video.addEventListener("wheel", (e) => {
+  if (!controlling || e.ctrlKey) return;  // Ctrl: a trackpad's pinch, which isn't sent
+  e.preventDefault();
+  const p = toPicture(e);
+  if (!p || !p.inside) return;
+  // One wheel step per WHEEL_STEP pixels of scrolling (a mouse's notch is about 100), lines and pages
+  // turned into pixels first; a trackpad's small deltas add up.
+  wheelAcc += e.deltaMode === 1 ? e.deltaY * 40 : e.deltaMode === 2 ? e.deltaY * 800 : e.deltaY;
+  const n = Math.trunc(wheelAcc / WHEEL_STEP);
+  if (n) { sendWheel(n, p); wheelAcc -= n * WHEEL_STEP; }
+}, { passive: false });
 
 connect();
 </script>

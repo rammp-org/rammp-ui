@@ -13,5 +13,6 @@ def ev(kind):
         if kind == "press": c.coords(mark, e.x - 30, e.y - 30, e.x + 30, e.y + 30)
     return f
 c.bind("<ButtonPress-1>", ev("press")); c.bind("<B1-Motion>", ev("drag")); c.bind("<ButtonRelease-1>", ev("release"))
+c.bind("<Button-4>", ev("wheel-up")); c.bind("<Button-5>", ev("wheel-down"))  # X11's wheel: buttons 4 and 5
 print("ready", flush=True)
 root.mainloop()

@@ -77,6 +77,26 @@ const status = (page) => page.textContent('#status');
   const [, dx, dy] = lastDrag ? lastDrag.split(' ').map(Number) : [0, -1, -1];
   check('and ends where the drag ended', Math.abs(dx - 863) <= 4 && Math.abs(dy - 1343) <= 4, `${dx},${dy} (want 863,1343)`);
 
+  // The mouse wheel over the picture scrolls, at the pointer: 3 notches down, then 1 up.
+  before = appLines().length;
+  p = await pagePoint(a, 0.4, 0.4); await a.mouse.move(p.px, p.py);
+  await a.mouse.wheel(0, 300); await sleep(500); await a.mouse.wheel(0, -100); await sleep(800);
+  const wheel = appLines().slice(before).filter(l => l.startsWith('wheel'));
+  check('the mouse wheel scrolls: 3 steps down, 1 up', wheel.filter(l => l.startsWith('wheel-down')).length === 3 &&
+    wheel.filter(l => l.startsWith('wheel-up')).length === 1, wheel.join(' | ') || 'nothing');
+  const [, wx, wy] = wheel.length ? wheel[0].split(' ').map(Number) : [0, -1, -1];
+  check('at the pointer, without a press', Math.abs(wx - 432) <= 3 && Math.abs(wy - 768) <= 3 &&
+    !appLines().slice(before).some(l => l.startsWith('press')), `${wx},${wy} (want 432,768)`);
+  // A scroll bigger than the streamer takes in one message (20 steps) arrives whole, as several.
+  before = appLines().length;
+  await a.mouse.wheel(0, 2500); await sleep(1200);
+  const big = appLines().slice(before).filter(l => l.startsWith('wheel-down')).length;
+  check('a 25-step scroll arrives whole', big === 25, `${big} steps`);
+  // Ctrl + wheel is a trackpad's pinch: not sent as scrolling.
+  before = appLines().length;
+  await a.keyboard.down('Control'); await a.mouse.wheel(0, 300); await a.keyboard.up('Control'); await sleep(800);
+  check('a pinch (Ctrl + wheel) does not scroll', !appLines().slice(before).some(l => l.startsWith('wheel')), appLines().slice(before).join(' | '));
+
   // The page losing pointer capture mid-drag, with no pointerup: the button is let go.
   p = await pagePoint(a, 0.6, 0.6); await a.mouse.move(p.px, p.py); await a.mouse.down(); await a.mouse.move(p.px + 3, p.py + 3); await sleep(300);
   before = appLines().length;
@@ -274,6 +294,56 @@ const status = (page) => page.textContent('#status');
   await sleep(2500);
   check('and still is while it retries', /could not connect/.test(await g.textContent('#status')), await g.textContent('#status'));
   await blocked.close();
+
+  // Touch, from a phone or tablet: two fingers dragging up scroll down, without a press; one finger
+  // still taps and drags, at the right place.
+  {
+    const ctx = await browser.newContext({ hasTouch: true, viewport: { width: 400, height: 720 } });
+    const t = await ctx.newPage(); await t.goto(URL);
+    await t.waitForFunction(() => { const v = document.getElementById('video'); return v.readyState >= 2 && v.videoWidth > 0; }, null, { timeout: 20000 });
+    await t.click('#control');
+    await t.waitForFunction(() => document.getElementById('control').getAttribute('aria-pressed') === 'true' && channel && channel.readyState === 'open', null, { timeout: 10000 });
+    const cdp = await ctx.newCDPSession(t);
+    const touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y], id) => ({ x, y, id })) });
+    const q = await pagePoint(t, 0.5, 0.6), q2 = await pagePoint(t, 0.6, 0.6);
+    before = appLines().length;
+    await touch('touchStart', [[q.px, q.py], [q2.px, q2.py]]);
+    for (let i = 1; i <= 10; i++) { await touch('touchMove', [[q.px, q.py - 20 * i], [q2.px, q2.py - 20 * i]]); await sleep(30); }
+    await touch('touchEnd', []); await sleep(800);
+    let got = appLines().slice(before);
+    check('two fingers dragging up scroll down', got.filter(l => l.startsWith('wheel-down')).length >= 4 && !got.some(l => l.startsWith('wheel-up')), got.join(' | ') || 'nothing');
+    check('without pressing anything', !got.some(l => /^(press|drag|release)/.test(l)), got.join(' | '));
+    before = appLines().length;
+    const r = await pagePoint(t, 0.25, 0.75);
+    await touch('touchStart', [[r.px, r.py]]); await sleep(40); await touch('touchEnd', []); await sleep(800);
+    got = appLines().slice(before);
+    const tp = got.find(l => l.startsWith('press'));
+    const [, tx, ty] = tp ? tp.split(' ').map(Number) : [0, -1, -1];
+    check('one finger still taps, at the right place', !!tp && got.some(l => l.startsWith('release')) && Math.abs(tx - 270) <= 3 && Math.abs(ty - 1439) <= 3, got.join(' | ') || 'nothing');
+    before = appLines().length;
+    await touch('touchStart', [[q.px, q.py]]);
+    for (let i = 1; i <= 8; i++) { await touch('touchMove', [[q.px + 10 * i, q.py]]); await sleep(30); }
+    await touch('touchEnd', []); await sleep(800);
+    got = appLines().slice(before);
+    check('and drags', got[0]?.startsWith('press') && got.filter(l => l.startsWith('drag')).length >= 3 && got[got.length - 1]?.startsWith('release') && !got.some(l => l.startsWith('wheel')), `${got.length} events`);
+    // A touch the browser cancels before it pressed (within the wait) clicks nothing.
+    before = appLines().length;
+    await touch('touchStart', [[r.px, r.py]]); await sleep(20); await touch('touchCancel', []); await sleep(800);
+    got = appLines().slice(before);
+    check('a touch cancelled before it pressed clicks nothing', got.length === 0, got.join(' | '));
+    // A finger already down elsewhere on the page (here the status line) makes the finger on the
+    // picture a non-primary pointer: its tap still presses and lets go.
+    const sb = await t.locator('#status').boundingBox();
+    const sp = [sb.x + sb.width / 2, sb.y + sb.height / 2];
+    const g2 = await pagePoint(t, 0.75, 0.3);  // away from the quadrant step 8 samples
+    before = appLines().length;
+    await touch('touchStart', [sp]); await sleep(50);
+    await touch('touchStart', [sp, [g2.px, g2.py]]); await sleep(200);
+    await touch('touchEnd', [sp]); await sleep(100); await touch('touchEnd', []); await sleep(800);
+    got = appLines().slice(before);
+    check('a second finger on the picture taps and lets go', got.some(l => l.startsWith('press')) && got[got.length - 1]?.startsWith('release'), got.join(' | ') || 'nothing');
+    await ctx.close();
+  }
 
   // 8. Everyone leaves: the pipeline stops; a new viewer starts it again.
   await a.close(); await sleep(7000);
