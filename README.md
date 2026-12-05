@@ -622,6 +622,7 @@ UE's Pixel Streaming does not build for Linux arm64. Pixel Streaming 2's WebRTC 
 - **Viewing.** Open `http://<jetson>:8080/` in a browser on a phone, tablet or laptop on the same network. The picture fits the window. ⛶ goes full screen.
 - **Control (optional).** **Control** in the page lets that viewer's taps and drags drive the UI, replayed on the X display as a mouse. One viewer has control at a time: taking it takes it from whoever had it, and they're told. `--no-control` makes the stream view-only. Multi-touch gestures (pinch) aren't sent; a tap is a click, a drag a drag.
 - **Load.** The capture and encoder run only while someone watches, and stop 5 s after the last viewer leaves.
+- **On the Jetson's own screen.** Settings > Connections has a "UI stream (browsers)" row: whether the streamer is running, the address to open, and each browser watching (its address, whether it has control, for how long). RammpUI reads these from the streamer's `/status`, which it serves to the Jetson itself only. If the streamer runs on another port, set `ramms.UIStream.Port` to match.
 
 One-time setup on the Jetson (the encoder comes with JetPack):
 
