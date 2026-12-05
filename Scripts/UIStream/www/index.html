@@ -143,26 +143,34 @@ function toPicture(e) {
 // two-finger scroll, sent as wheel steps, without a press (which would click what was under the
 // first finger). One finger still taps, drags sliders and orbits the 3D view, as on the device.
 const TOUCH_WAIT = 90, SCROLL_STEP_PX = 40, WHEEL_STEP = 100;
-let down = false, pendingMove = null, pendingDown = null, pendingTimer = 0, scroll = null, wheelAcc = 0;
+const MAX_WHEEL = 20;  // the streamer's limit for one wheel message: bigger scrolls go as several
+// down: the button is held on the robot, by pointer downId (a mouse, or the finger that pressed).
+let down = false, downId = null, pendingMove = null, pendingDown = null, pendingTimer = 0, scroll = null, wheelAcc = 0;
 const touches = new Map();  // pointerId -> {clientX, clientY} of each finger on the picture
 function send(t, p) {
   if (channel && channel.readyState === "open") channel.send(JSON.stringify({ t, x: +p.x.toFixed(5), y: +p.y.toFixed(5) }));
 }
 function sendWheel(n, p) {
-  if (n && channel && channel.readyState === "open") channel.send(JSON.stringify({ t: "w", n, x: +p.x.toFixed(5), y: +p.y.toFixed(5) }));
+  if (!channel || channel.readyState !== "open") return;
+  while (n) {
+    const k = Math.max(-MAX_WHEEL, Math.min(MAX_WHEEL, n));
+    channel.send(JSON.stringify({ t: "w", n: k, x: +p.x.toFixed(5), y: +p.y.toFixed(5) }));
+    n -= k;
+  }
 }
-function press(p) { down = true; send("d", p); }
+function press(p, id) { down = true; downId = id; send("d", p); }
 function pressPending() {
   clearTimeout(pendingTimer);
   if (!pendingDown) return;
-  const p = pendingDown.p; pendingDown = null; press(p);
+  const { p, id } = pendingDown; pendingDown = null; press(p, id);
 }
+function cancelPending() { clearTimeout(pendingTimer); pendingDown = null; }
 function midpoint() {
   const [a, b] = [...touches.values()];
   return { clientX: (a.clientX + b.clientX) / 2, clientY: (a.clientY + b.clientY) / 2 };
 }
 function resetInput() {
-  clearTimeout(pendingTimer); pendingDown = null; scroll = null; touches.clear(); wheelAcc = 0;
+  cancelPending(); downId = null; scroll = null; touches.clear(); wheelAcc = 0;
 }
 video.addEventListener("pointerdown", (e) => {
   if (!controlling) return;
@@ -171,7 +179,7 @@ video.addEventListener("pointerdown", (e) => {
     touches.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
     if (touches.size === 2 && pendingDown && !down) {
       // A second finger before the first pressed: scroll instead.
-      clearTimeout(pendingTimer); pendingDown = null;
+      cancelPending();
       const m = midpoint(); scroll = { y: m.clientY, acc: 0, at: toPicture(m) };
       return;
     }
@@ -186,7 +194,7 @@ video.addEventListener("pointerdown", (e) => {
   if (down || !e.isPrimary) return;
   const p = toPicture(e);
   if (!p || !p.inside) return;
-  video.setPointerCapture(e.pointerId); e.preventDefault(); press(p);
+  video.setPointerCapture(e.pointerId); e.preventDefault(); press(p, e.pointerId);
 });
 video.addEventListener("pointermove", (e) => {
   if (!controlling) return;
@@ -204,7 +212,7 @@ video.addEventListener("pointermove", (e) => {
     }
     if (pendingDown && pendingDown.id === e.pointerId) pressPending();  // moving: a drag, from where it began
   }
-  if (!down || !e.isPrimary) return;
+  if (!down || e.pointerId !== downId) return;
   const p = toPicture(e); if (!p) return;
   if (!pendingMove) requestAnimationFrame(() => { if (pendingMove) send("m", pendingMove); pendingMove = null; });
   pendingMove = p; e.preventDefault();
@@ -213,10 +221,13 @@ const up = (e) => {
   if (e.pointerType === "touch") {
     touches.delete(e.pointerId);
     if (scroll) { if (touches.size < 2) scroll = null; e.preventDefault(); return; }
-    if (pendingDown && pendingDown.id === e.pointerId) pressPending();  // a tap: press, then let go below
+    if (pendingDown && pendingDown.id === e.pointerId) {
+      if (e.type !== "pointerup") { cancelPending(); return; }  // cancelled before it pressed: nothing to undo
+      pressPending();  // a tap: press, then let go below
+    }
   }
-  if (!down || !e.isPrimary) return;
-  down = false; pendingMove = null;
+  if (!down || e.pointerId !== downId) return;
+  down = false; downId = null; pendingMove = null;
   const p = toPicture(e) || { x: 0, y: 0 }; send("u", p); e.preventDefault();
 };
 video.addEventListener("pointerup", up);

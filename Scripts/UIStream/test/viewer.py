@@ -31,9 +31,12 @@ gi.require_version("GstWebRTC", "1.0")
 gi.require_version("GstSdp", "1.0")
 from gi.repository import GLib, Gst, GstSdp, GstWebRTC  # noqa: E402
 
+MAX_WHEEL_STEPS = 20  # rammpui_stream.py's limit for one wheel message; bigger scrolls are split
+
 
 class WS:
-    """A minimal client WebSocket (text frames, masked), blocking, with a reader thread."""
+    """A minimal client WebSocket (text frames, masked), blocking, with a reader thread that start()
+    begins (so the owner can keep a reference to it before any message arrives)."""
 
     def __init__(self, url, on_message):
         u = urlsplit(url)
@@ -59,6 +62,8 @@ class WS:
         self.lock = threading.Lock()
         self.closed = False
         self.on_message = on_message
+
+    def start(self):
         threading.Thread(target=self._read, daemon=True).start()
 
     def send(self, obj):
@@ -121,6 +126,7 @@ class Viewer:
         self.first_frame_at = None
         self.started = time.monotonic()
         self.control = None
+        self.control_granted = False  # ever, not just at the end (a script releases it)
         self.channel = None
         self.last_sample = None
         self.lock = threading.Lock()
@@ -141,6 +147,7 @@ class Viewer:
         self.webrtc.connect("on-data-channel", self._on_channel)
         self.pipe.set_state(Gst.State.PLAYING)
         self.ws = WS(args.url, self._on_ws)
+        self.ws.start()  # only now: answering an offer sends through self.ws
 
     # ── signalling ──
     def _on_ws(self, msg):
@@ -149,6 +156,7 @@ class Viewer:
             self.events.append(msg)
         if kind == "control":
             self.control = bool(msg.get("active"))
+            self.control_granted = self.control_granted or self.control
         elif kind == "offer":
             GLib.idle_add(self._answer, msg["sdp"])
         elif kind == "ice":
@@ -195,8 +203,11 @@ class Viewer:
                 + decode +
                 " ! video/x-raw,format=RGB ! appsink name=sink emit-signals=true max-buffers=1 drop=true sync=false")
         if self.args.record:
-            desc += f" t. ! queue ! h264parse ! mp4mux faststart=true ! filesink location={self.args.record}"
+            desc += " t. ! queue ! h264parse ! mp4mux faststart=true ! filesink name=recfile"
         bin_ = Gst.parse_bin_from_description(desc, False)
+        if self.args.record:
+            # Set as a property, not in the description, where a space in the name would split it.
+            bin_.get_by_name("recfile").set_property("location", self.args.record)
         sinkpad = Gst.GhostPad.new("sink", bin_.get_by_name("depay").get_static_pad("sink"))
         bin_.add_pad(sinkpad)
         self.pipe.add(bin_)
@@ -273,8 +284,10 @@ class Viewer:
                 self.send_input("u", x1, y1)
             elif word == "scroll":
                 x, y, n = float(rest[0]), float(rest[1]), int(rest[2])
-                if self.channel is not None:
-                    self.channel.emit("send-string", json.dumps({"t": "w", "n": n, "x": round(x, 5), "y": round(y, 5)}))
+                while n and self.channel is not None:
+                    k = max(-MAX_WHEEL_STEPS, min(MAX_WHEEL_STEPS, n))  # the streamer's limit per message
+                    self.channel.emit("send-string", json.dumps({"t": "w", "n": k, "x": round(x, 5), "y": round(y, 5)}))
+                    n -= k
             elif word == "snap":
                 print(f"snap {rest[0]}: {self.snap(rest[0])}", flush=True)
             else:
@@ -308,7 +321,7 @@ def main():
     v.pipe.set_state(Gst.State.NULL)
     v.ws.close()
     print(json.dumps({"frames": v.frames, "size": v.size, "first_frame_s": v.first_frame_at and round(v.first_frame_at, 2),
-                      "control_granted": v.control, "events": [e.get("type") for e in v.events][:12]}))
+                      "control_granted": v.control_granted, "events": [e.get("type") for e in v.events][:12]}))
     sys.exit(0 if v.frames else 1)
 
 

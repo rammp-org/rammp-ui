@@ -87,6 +87,11 @@ const status = (page) => page.textContent('#status');
   const [, wx, wy] = wheel.length ? wheel[0].split(' ').map(Number) : [0, -1, -1];
   check('at the pointer, without a press', Math.abs(wx - 432) <= 3 && Math.abs(wy - 768) <= 3 &&
     !appLines().slice(before).some(l => l.startsWith('press')), `${wx},${wy} (want 432,768)`);
+  // A scroll bigger than the streamer takes in one message (20 steps) arrives whole, as several.
+  before = appLines().length;
+  await a.mouse.wheel(0, 2500); await sleep(1200);
+  const big = appLines().slice(before).filter(l => l.startsWith('wheel-down')).length;
+  check('a 25-step scroll arrives whole', big === 25, `${big} steps`);
 
   // The page losing pointer capture mid-drag, with no pointerup: the button is let go.
   p = await pagePoint(a, 0.6, 0.6); await a.mouse.move(p.px, p.py); await a.mouse.down(); await a.mouse.move(p.px + 3, p.py + 3); await sleep(300);
@@ -317,6 +322,22 @@ const status = (page) => page.textContent('#status');
     await touch('touchEnd', []); await sleep(800);
     got = appLines().slice(before);
     check('and drags', got[0]?.startsWith('press') && got.filter(l => l.startsWith('drag')).length >= 3 && got[got.length - 1]?.startsWith('release') && !got.some(l => l.startsWith('wheel')), `${got.length} events`);
+    // A touch the browser cancels before it pressed (within the wait) clicks nothing.
+    before = appLines().length;
+    await touch('touchStart', [[r.px, r.py]]); await sleep(20); await touch('touchCancel', []); await sleep(800);
+    got = appLines().slice(before);
+    check('a touch cancelled before it pressed clicks nothing', got.length === 0, got.join(' | '));
+    // A finger already down elsewhere on the page (here the status line) makes the finger on the
+    // picture a non-primary pointer: its tap still presses and lets go.
+    const sb = await t.locator('#status').boundingBox();
+    const sp = [sb.x + sb.width / 2, sb.y + sb.height / 2];
+    const g2 = await pagePoint(t, 0.75, 0.3);  // away from the quadrant step 8 samples
+    before = appLines().length;
+    await touch('touchStart', [sp]); await sleep(50);
+    await touch('touchStart', [sp, [g2.px, g2.py]]); await sleep(200);
+    await touch('touchEnd', [sp]); await sleep(100); await touch('touchEnd', []); await sleep(800);
+    got = appLines().slice(before);
+    check('a second finger on the picture taps and lets go', got.some(l => l.startsWith('press')) && got[got.length - 1]?.startsWith('release'), got.join(' | ') || 'nothing');
     await ctx.close();
   }
 
