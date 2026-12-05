@@ -520,13 +520,21 @@ project, strips the allow-list, packages, then cleans up.
    `WebSocketNetworking` (from `Engine/Plugins/Experimental/`) into `Plugins/`.
 2. Removes `PlatformAllowList` from every module entry in the copied `.uplugin`
    files so that UBT compiles them for LinuxArm64.
-3. Runs `RunUAT BuildCookRun` targeting LinuxArm64.
+3. Records the version (`Scripts/WriteVersionStamp.ps1`), then runs
+   `RunUAT BuildCookRun` targeting LinuxArm64.
 4. Deletes the copied plugins (unless `-NoClean` is passed).
 5. Edits the package's launch script (`RammpUI-Arm64.sh`). It puts a newer
    Vulkan loader first on `LD_LIBRARY_PATH`, exports `XMODIFIERS=@im=none` (so
    GNOME's on-screen keyboard stays shut) and passes `-RCWebControlEnable` and
    `-norelativemousemode`.
 6. Adds `rammpui-x.sh` next to it, to run the app without the desktop (below).
+
+**The version.** Settings > About shows the build's `git describe --tags --always --long`
+(e.g. `v0.3.0-0-g28db32d`). Commits, checkouts and fetches rebuild with the new
+version by themselves. A tag made locally does not, since it moves no file the
+build watches, so the packaging scripts (this one and `BuildWindowsX86_64.ps1`)
+record the version first with `Scripts/WriteVersionStamp.ps1`. After tagging,
+run that script before building from an IDE.
 
 **On the device:**
 

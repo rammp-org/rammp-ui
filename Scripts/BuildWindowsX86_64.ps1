@@ -58,6 +58,15 @@ if (-not (Test-Path $RunUAT)) {
 }
 
 
+# -- The version ---------------------------------------------------------
+# A new tag changes `git describe` without moving any file RammpUI.Build.cs
+# watches under .git; this records it where the build sees it.
+try {
+    & (Join-Path $ProjectRoot "Scripts\WriteVersionStamp.ps1") -ProjectRoot $ProjectRoot
+} catch {
+    Write-Warning "Could not record the version ($_): a build right after a new tag may show the previous one."
+}
+
 # -- Step 1: Package ------------------------------------------------------
 Write-Host ""
 Write-Host "========================================" -ForegroundColor Cyan
