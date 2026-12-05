@@ -11,7 +11,7 @@
 #
 # Without GNOME, touches reach the app directly: no compositor, gestures or on-screen keyboard
 # in between. To boot the Jetson to a text console instead of the desktop, and to let X start
-# from an SSH session, see the rammp-ui README (Linux ARM64: a session without the desktop).
+# from an SSH session, see doc/jetson.md in rammp-ui (One-time setup).
 #
 # Scripts/BuildLinuxArm64.ps1 puts this script in every Jetson package, next to RammpUI-Arm64.sh.
 #
@@ -25,7 +25,7 @@
 #   RAMMP_TOUCH    part of the touchscreen's name in `xinput list` (default: touch)
 #   RAMMP_VT       the virtual terminal X runs on (default: 7)
 #   RAMMP_STREAM   set (RAMMP_STREAM=1) to also run rammpui-stream.sh in the session: the UI streamed
-#                  to browsers on the same network, http://<jetson>:8080/ (README: Linux ARM64,
+#                  to browsers on the same network, http://<jetson>:8080/ (doc/jetson.md:
 #                  streaming the UI to other devices); RAMMP_STREAM_ARGS passes it options
 
 if [ "$1" = "--session" ]; then

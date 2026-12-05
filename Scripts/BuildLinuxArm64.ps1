@@ -297,7 +297,7 @@ if ($NoClean) {
 # -- Helper: the bare-X launcher for the Jetson -----------------------------
 # Scripts/rammpui-x.sh goes next to each launch script that got the Jetson
 # defaults: it runs RammpUI in an X session of its own, without GNOME, from a
-# terminal or SSH (README: Linux ARM64, a session without the desktop). Written
+# terminal or SSH (doc/jetson.md: In a bare X session). Written
 # with LF line ends whatever the checkout has, since sh would read a CR as part
 # of each line; the zip keeps *.sh executable.
 function Copy-BareXLauncher([string]$PackageDir) {
@@ -319,7 +319,7 @@ function Copy-BareXLauncher([string]$PackageDir) {
 # Scripts/rammpui-stream.sh and Scripts/UIStream (the streamer and its viewer
 # page) go next to each launch script that got the Jetson defaults: they stream
 # the screen to browsers on the same network over WebRTC, with the Jetson's
-# hardware H.264 encoder, and optional touch control (README: Linux ARM64,
+# hardware H.264 encoder, and optional touch control (doc/jetson.md:
 # streaming the UI to other devices). UIStream/test (the streamer's own test
 # bench) stays out. Text is written with LF line ends, as for rammpui-x.sh.
 function Copy-UIStream([string]$PackageDir) {
