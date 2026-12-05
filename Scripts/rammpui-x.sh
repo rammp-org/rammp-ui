@@ -7,7 +7,8 @@
 # It starts an X server on its own virtual terminal with only RammpUI in it, rotates the screen
 # (right, by default) and maps the touchscreen onto it, turns off screen blanking, and runs the
 # package's RammpUI-Arm64.sh (which still sets the Vulkan loader, -RCWebControlEnable and
-# -norelativemousemode). Quitting RammpUI (Settings > Quit) ends the X server.
+# -norelativemousemode). Quitting RammpUI (Settings > Quit) ends the X server. Stopping the script
+# (Ctrl-C, or SIGINT/SIGTERM from sheppy) asks RammpUI to quit first and lets X close after it.
 #
 # Without GNOME, touches reach the app directly: no compositor, gestures or on-screen keyboard
 # in between. To boot the Jetson to a text console instead of the desktop, and to let X start
@@ -76,7 +77,32 @@ if pgrep -x Xorg >/dev/null; then
     echo "rammpui-x: an X server is already running (the desktop?). Stop it first: sudo systemctl stop gdm" >&2
     exit 1
 fi
+# An earlier RammpUI that hasn't finished exiting still holds its ports (30010, 30030, ...).
+if pgrep -x RammpUI >/dev/null; then
+    echo "rammpui-x: RammpUI is still running (pid $(pgrep -d ' ' -x RammpUI)); wait for it to exit, or kill it" >&2
+    exit 1
+fi
 
 echo "rammpui-x: starting $RAMMP_PACKAGE on vt${RAMMP_VT:-7}"
 SELF=$(readlink -f "$0")
-exec xinit "$SELF" --session "$@" -- :0 "vt${RAMMP_VT:-7}" -nolisten tcp -nocursor
+# Signalled itself, xinit hangs up RammpUI and kills X at the same moment; UE then hangs partway
+# through its exit and keeps its ports (rammp-ui#106). So xinit runs in its own process group, out
+# of reach of a Ctrl-C or sheppy's SIGINT to ours, and stopping sends SIGTERM to RammpUI instead.
+# When RammpUI exits, xinit closes X as it does after Settings > Quit.
+python3 -c 'import os, sys; os.setpgid(0, 0); os.execvp(sys.argv[1], sys.argv[1:])' \
+    xinit "$SELF" --session "$@" -- :0 "vt${RAMMP_VT:-7}" -nolisten tcp -nocursor &
+XINIT=$!
+stop() {
+    trap '' INT TERM HUP
+    pkill -TERM -x RammpUI -s 0 || kill -TERM "$XINIT"
+    # Give it 10 s, then fall back to stopping xinit (and with it X).
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        kill -0 "$XINIT" 2>/dev/null || exit 0
+        sleep 1
+    done
+    kill -TERM "$XINIT"
+    wait "$XINIT"
+    exit 1
+}
+trap stop INT TERM HUP
+wait "$XINIT"
