@@ -33,36 +33,40 @@
 <table>
   <tr>
     <td width="33%" valign="top">
-      <img src="doc/images/readme/fisheyes.webp" width="100%" alt="The chair's six fisheye cameras projected onto a bowl and then a plane around the robot model, as the view orbits"><br>
-      <b>All around the chair.</b> The six fisheye cameras, projected through
-      their own lens onto a bowl or a floor around the robot, blend into one
-      view you can orbit.
+      <img src="doc/images/readme/fisheyes.webp" width="100%" alt="The chair's six fisheye cameras projected onto a bowl and then a plane around the robot model, as the view slowly orbits"><br>
+      <b>Every camera, all around the chair.</b> Any camera the robot streams
+      with its intrinsics, lens and pose is projected into the 3D scene, as
+      many as it sends. Here the chair's six fisheyes blend into one view on a
+      bowl, then a floor. The scene camera, with its depth, joins them the
+      same way, and so would any other.
+    </td>
+    <td width="33%" valign="top">
+      <img src="doc/images/readme/depth3d.webp" width="100%" alt="The scene camera's depth as a live 3D surface in front of the chair, then as a point cloud, with the detected fridge, table, microwave and food containers labelled, as the view slowly orbits"><br>
+      <b>3D from the depth camera.</b> The scene camera's depth becomes a live
+      surface in front of the chair (Projective Grid Mapping on the GPU) or a
+      point cloud, with the detected objects labelled where they are. Objects
+      off screen stay as POIs at its edge, with how long ago they were seen.
     </td>
     <td width="33%" valign="top">
       <img src="doc/images/readme/detections.webp" width="100%" alt="The camera overlay showing the scene camera with the fridge, table and microwave boxed, then the 3D view tilting to show the same objects as labels over the depth surface"><br>
-      <b>What the robot sees, and what it found.</b> The scene camera's depth as
-      a 3D surface or points. Detected objects appear as boxes on the camera and
-      labels in 3D, with the selected one picked out everywhere.
+      <b>What the robot sees, and what it found.</b> The camera overlay shows
+      the robot's view or the scene camera, with each detected object boxed;
+      the same objects are labelled in 3D, and the selected one is picked out
+      everywhere.
     </td>
+  </tr>
+  <tr>
     <td width="33%" valign="top">
       <img src="doc/images/readme/panel.webp" width="100%" alt="The engine panel asking what to do with fridge_1, with Open, Close and Deselect buttons, over the 3D view"><br>
       <b>The robot asks; the operator answers.</b> The robot's engines put
       questions, choices and progress in one panel built from JSON, and get back
       each tap and button press.
     </td>
-  </tr>
-  <tr>
     <td width="33%" valign="top">
       <img src="doc/images/readme/remote.webp" width="100%" alt="A remote viewer driving the Jetson's UI over the UI stream: opening Settings and changing the projection"><br>
       <b>Watch and drive it from any browser.</b> The Jetson streams its screen
       over WebRTC, using its hardware encoder, to phones, tablets and laptops on
       the network. One viewer at a time can tap, drag and scroll.
-    </td>
-    <td width="33%" valign="top">
-      <img src="doc/images/readme/settings.webp" width="100%" alt="The settings panel: camera projection method, ellipsoid top height and 3D depth options"><br>
-      <b>Settings made for a finger.</b> Projection, depth limits, point cloud
-      style, detections, zoom without a pinch and the interface size. They are
-      kept per user and applied live.
     </td>
     <td width="33%" valign="top">
       <img src="doc/images/readme/connections.webp" width="100%" alt="Settings › Connections: the device's addresses, Remote Control, the RMSS camera stream at 60 frames per second, and the UI stream with a viewer in control"><br>
@@ -75,13 +79,15 @@
 
 <sub>Screens recorded from RammpUI v0.3.0 (Shipping) on the Jetson. The robot's
 recordings were played into it: the fisheyes through rammp-ui-bridge, the scene camera
-and detections with `ramms-bag`.</sub>
+and detections with `ramms-bag`. Settings (projection, depth limits, point cloud
+style, detections, zoom without a pinch, interface size) appear in the browser clip.</sub>
 
 ## What's inside
 
 **For the operator**
-- **A 3D view** of the robot model, posed by the arm's joint states. Cameras are
-  projected around it in four ways: 3D depth, point cloud, ellipsoid or plane. Orbit
+- **A 3D view** of the robot model, posed by the arm's joint states. Every camera
+  the robot streams (any number, each with its intrinsics, lens and pose) is
+  projected around it, in four ways: 3D depth, point cloud, ellipsoid or plane. Orbit
   with a drag; zoom with a pinch, a double-tap-and-drag or the zoom button. The orbit
   point can sit ahead of the chair, where the arm works.
 - **Detected objects** as 3D boxes and labels, as boxes on camera images, and as POIs.

@@ -218,14 +218,22 @@ app.
 
 ## The 3D view
 
-The cameras' images are drawn into the 3D scene around the robot model. The
-**Projection method** setting picks how.
+The cameras' images are drawn into the 3D scene around the robot model.
+
+**The projection is generic.** It isn't built for any particular camera: every colour
+stream that arrives with its intrinsics, lens model and pose gets its own projector,
+however many the robot sends. A depth stream paired with it adds 3D. Today that is
+the chair's six fisheyes and the scene camera (with depth). A wrist camera, or any
+other camera the robot has, needs only to be sent the same way
+([Showing a new camera](extending.md#showing-a-new-camera)); nothing in the app changes.
+
+The **Projection method** setting picks how they are drawn.
 
 | Method | Uses | How |
 |---|---|---|
 | **3D depth** (default) | The scene camera's colour and depth | Projective Grid Mapping (PGM): a grid mesh whose vertices are pushed to each depth pixel's 3D position on the GPU (`RammsPGM.ush`), textured with the colour image. Edges stretched across a jump in depth are dropped (**3D edge limit**), and **3D detail** sets how many depth pixels the mesh uses. |
 | **Point cloud** | The same | The same depth, drawn as points (size, density, colour by camera, distance or height). |
-| **Ellipsoid** | Every colour camera with a pose: the fisheyes, the scene camera | Each image is projected as a decal onto a bowl around the chair (3 m × 2 m, rising to 90 cm) and an optional dome above it (**Ellipsoid top height**). Fisheyes are projected through their equidistant lens, so the six cameras blend into one surround view. |
+| **Ellipsoid** | Every colour camera with a pose (today the fisheyes and the scene camera) | Each image is projected as a decal, through its own lens model, onto a bowl around the chair (3 m × 2 m, rising to 90 cm) and an optional dome above it (**Ellipsoid top height**). Where cameras overlap they blend, so the six fisheyes make one surround view. |
 | **Plane** | The same | The same projection onto a flat floor, **Plane size** wide. |
 
 Detected objects come from `UpdateDetectedObjects`. Each object has a normalized 2D
