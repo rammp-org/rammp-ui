@@ -59,6 +59,9 @@ public:
 	};
 	FCounts GetCounts() const { return { Presented.load(), NotDue.load(), AllInFlight.load(), Captured.load() }; }
 
+	/** Any thread: capture only frames of this size (zero: any). For a window still on its way to the size asked for. */
+	void RequireSize(FIntPoint Size) { RequiredSize = (static_cast<uint64>(FMath::Max(Size.X, 0)) << 32) | static_cast<uint32>(FMath::Max(Size.Y, 0)); }
+
 	/** Any thread: the game window's back buffer size, as last presented (zero until it has been). */
 	FIntPoint GetBackBufferSize() const
 	{
@@ -100,6 +103,7 @@ private:
 	std::atomic<int64>			MinIntervalUs{ 33333 };
 	std::atomic<const SWindow*> TargetWindow{ nullptr };
 	std::atomic<uint64>			BackBufferSize{ 0 }; // width << 32 | height
+	std::atomic<uint64>			RequiredSize{ 0 };	 // width << 32 | height; 0: any
 	/** Changes at every Start and Stop: readbacks begun in an earlier capture are not this one's. */
 	std::atomic<uint32> Epoch{ 0 };
 	std::atomic<uint64> Presented{ 0 };

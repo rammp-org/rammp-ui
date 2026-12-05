@@ -90,4 +90,6 @@ private:
 	FIntPoint		  InfoSize = FIntPoint::ZeroValue;
 	bool			  bInfoCapturing = false;
 	double			  LastStatsSeconds = 0.0;
+	bool			  bSizeSettled = false;		  // the off-screen size asked for has taken (or was not asked for)
+	double			  SizeWaitStartSeconds = 0.0; // when waiting for it began
 };

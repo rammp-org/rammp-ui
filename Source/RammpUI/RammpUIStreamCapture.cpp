@@ -159,6 +159,10 @@ void FRammpUIStreamCapture::OnBackBufferReady(SWindow& Window, ISlateViewportPro
 		const FIntPoint Extent(PresentedBuffer->GetDesc().Extent);
 		BackBufferSize = (static_cast<uint64>(FMath::Max(Extent.X, 0)) << 32) | static_cast<uint32>(FMath::Max(Extent.Y, 0));
 	}
+	if (const uint64 Required = RequiredSize.load(); Required != 0 && Required != BackBufferSize.load())
+	{
+		return; // not yet the size asked for (an off-screen window being resized): nothing for the streamer
+	}
 	if (!bCapturing.load())
 	{
 		ReleaseResources(); // ~30 MB of readbacks, conversion and payloads at 1080x1920: not kept for nobody

@@ -209,6 +209,14 @@ the touchscreen's size, then the streamer:
 - `-RenderOffScreen` renders with Vulkan and no window, so nothing needs `DISPLAY`.
 - The size is what viewers get. Use `-ResX`/`-ResY` for the portrait touchscreen's,
   or any other.
+  - Off-screen, UE limits its window to the display its dummy video driver reports
+    (1066×600), so `-ResX=1080 -ResY=1920` on its own comes out 1280×720, and
+    `-windowed` makes it 888×500.
+  - RammpUI applies `-ResX`/`-ResY` itself as it starts, with no console needed, so it
+    works in Shipping too. The first frames are already that size.
+  - Until the window has that size (5 s at most), the streamer gets neither a size
+    nor frames. It never builds the stream at the interim size, so viewers don't
+    reconnect when the real one arrives.
 - The streamer waits for RammpUI if it starts first, and reconnects if RammpUI
   restarts.
 - One streamer per RammpUI. A second one is refused, and its log says so

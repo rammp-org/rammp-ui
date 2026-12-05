@@ -13,6 +13,7 @@
 #include "Interfaces/IPv4/IPv4Address.h"
 #include "Interfaces/IPv4/IPv4Endpoint.h"
 #include "Misc/ScopeLock.h"
+#include "RammpUIOffScreen.h"
 #include "RammpUIStreamCapture.h"
 #include "RammpUIStreamInput.h"
 #include "RammpUIStreamProtocol.h"
@@ -266,6 +267,42 @@ bool FRammpUIStreamLink::TickGame(float DeltaSeconds)
 	}
 	Capture->SetTargetWindow(GameWindow.Get());
 	Input->Tick(GameWindow);
+
+	// Off-screen with a size asked for (-ResX/-ResY), the window starts at the size UE limited it to and
+	// is resized as the engine comes up (FRammpUIModule). Until it has the size asked for -- or 5 s, if it
+	// never gets there -- the streamer hears no size and gets no frames, so it never builds its stream
+	// for the interim size and restarts it (every viewer reconnecting) when the real one comes.
+	if (!bSizeSettled)
+	{
+		const FIntPoint Asked = RammpUIOffScreen::RequestedSize();
+		const double	Now = FPlatformTime::Seconds();
+		if (Asked == FIntPoint::ZeroValue)
+		{
+			bSizeSettled = true;
+		}
+		else
+		{
+			if (SizeWaitStartSeconds == 0.0)
+			{
+				SizeWaitStartSeconds = Now;
+				Capture->RequireSize(Asked);
+			}
+			const FIntPoint Presented = Capture->GetBackBufferSize();
+			if (Presented == Asked || Now - SizeWaitStartSeconds > 5.0)
+			{
+				if (Presented != Asked)
+				{
+					UE_LOG(LogRammpUIStream, Warning, TEXT("UI stream: the off-screen window is %dx%d, not the %dx%d asked for; streaming it as it is"), Presented.X, Presented.Y, Asked.X, Asked.Y);
+				}
+				bSizeSettled = true;
+				Capture->RequireSize(FIntPoint::ZeroValue);
+			}
+			else
+			{
+				return true;
+			}
+		}
+	}
 
 	// The size the frames are: the game window's back buffer, as Slate last presented it (pixels,
 	// which on a high-DPI display is not the viewport's size), else the viewport's until it has.

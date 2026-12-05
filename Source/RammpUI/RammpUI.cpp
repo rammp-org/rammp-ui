@@ -6,7 +6,12 @@
 #include "Misc/CoreDelegates.h"
 #include "Misc/Parse.h"
 #include "Modules/ModuleManager.h"
+#include "Engine/Engine.h"
+#include "Engine/GameViewportClient.h"
+#include "RammpUIOffScreen.h"
 #include "RammpUIStreamLink.h"
+#include "Slate/SceneViewport.h"
+#include "UnrealEngine.h"
 #include "RammpUIStreamProtocol.h"
 
 #ifndef RAMMPUI_VERSION
@@ -44,12 +49,42 @@ public:
 	}
 
 private:
+	/**
+	 * Off-screen, the size asked for with -ResX/-ResY: UE limits the window to the display its dummy
+	 * video driver reports (1066x600 on Linux), so it comes out 1280x720. A resize once the engine is up
+	 * is not limited -- as r.SetRes does it, but without the console, so a Shipping build gets it too.
+	 * Before the first map loads, so the first frame is already the size asked for.
+	 */
+	void ApplyOffScreenResolution()
+	{
+		const FIntPoint Size = RammpUIOffScreen::RequestedSize();
+		FSceneViewport* Viewport = GEngine && GEngine->GameViewport ? GEngine->GameViewport->GetGameViewport() : nullptr;
+		if (Size == FIntPoint::ZeroValue || !Viewport)
+		{
+			return;
+		}
+		if (Viewport->GetSizeXY() == Size)
+		{
+			return;
+		}
+		UE_LOG(LogTemp, Log, TEXT("RammpUI off-screen: the window came out %dx%d; resizing it to the %dx%d asked for"),
+			Viewport->GetSizeXY().X, Viewport->GetSizeXY().Y, Size.X, Size.Y);
+		// The engine's record of the resolution, and r.SetRes, say the same, so nothing that applies
+		// r.SetRes later (any console variable change does) puts the old size back.
+		GSystemResolution.ResX = Size.X;
+		GSystemResolution.ResY = Size.Y;
+		GSystemResolution.WindowMode = EWindowMode::Windowed;
+		FSystemResolution::RequestResolutionChange(Size.X, Size.Y, EWindowMode::Windowed);
+		Viewport->ResizeFrame(Size.X, Size.Y, EWindowMode::Windowed);
+	}
+
 	void StartStreamLink()
 	{
 		if (IsRunningCommandlet() || IsRunningDedicatedServer())
 		{
 			return;
 		}
+		ApplyOffScreenResolution();
 		int32 Port = RammpUIStream::DefaultPort;
 		FParse::Value(FCommandLine::Get(), TEXT("RammpUIStreamPort="), Port);
 		StreamLink = FRammpUIStreamLink::Create(Port);
