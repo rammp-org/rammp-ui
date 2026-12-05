@@ -10,6 +10,8 @@
 # Needs: xvfb, python3-gi + python3-tk, GStreamer (plugins good/bad/ugly, nice), node + playwright.
 set -u
 HERE=$(dirname "$(readlink -f "$0")"); PY=${PYTHON:-python3}
+# Unit checks first (no display, encoder or browser needed).
+$PY "$HERE/unit.py" || exit 1
 T=$(mktemp -d)
 # A display of its own, so the test's taps can never land in someone's real session: Xvfb picks a
 # free number (or TEST_DISPLAY, refused if something already has it).

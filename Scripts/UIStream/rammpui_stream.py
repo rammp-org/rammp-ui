@@ -168,8 +168,10 @@ class Viewer:
     tee_pad: Gst.Pad | None = None
     channel: object = None
     controlling: bool = False
-    connected: bool = False
+    connected: bool = False             # its media has come up at least once (the connect timeout's test)
+    media_up: bool = False              # its media is up now (what /status reports)
     joined: float = field(default_factory=time.monotonic)
+    address: str = ""                   # where its signalling socket came from
 
 
 class Streamer:
@@ -275,7 +277,7 @@ class Streamer:
             self.pipeline = self.tee = self.enc = None
         for v in list(self.viewers.values()):  # the asyncio thread may add or drop viewers meanwhile
             v.queue = v.webrtc = v.tee_pad = v.channel = None
-            v.connected = False
+            v.connected = v.media_up = False
         self.departing.clear()
         log.info("pipeline stopped")
         return False
@@ -364,6 +366,11 @@ class Streamer:
     def _on_connection_state(self, webrtc, _pspec, v: Viewer):
         state = webrtc.get_property("connection-state")
         log.info("viewer %s: %s", v.id, state.value_nick)
+        if state == GstWebRTC.WebRTCPeerConnectionState.CONNECTED:
+            v.media_up = True
+        elif state in (GstWebRTC.WebRTCPeerConnectionState.DISCONNECTED, GstWebRTC.WebRTCPeerConnectionState.FAILED,
+                       GstWebRTC.WebRTCPeerConnectionState.CLOSED):
+            v.media_up = False
         if state == GstWebRTC.WebRTCPeerConnectionState.CONNECTED and not v.connected:
             v.connected = True
             # Its first frame must be a keyframe, not mid-GOP. Asked for more than once: the first
@@ -510,6 +517,25 @@ class Streamer:
             v.controlling = False
             self.x.release()
 
+    def status(self) -> dict:
+        """What /status reports: the stream, and who is watching (on the asyncio thread)."""
+        now = time.monotonic()
+        return {
+            "version": 1,
+            "port": self.args.port,
+            "encoder": self.encoder,
+            "hardware_encoder": self.encoder == "nvv4l2h264enc",
+            "width": self.out_w,
+            "height": self.out_h,
+            "fps": self.args.fps,
+            "streaming": self.pipeline is not None,
+            "control_allowed": bool(self.args.control and self.x.can_inject),
+            "key_required": bool(self.args.key),
+            "max_viewers": self.args.max_viewers,
+            "viewers": [{"id": v.id, "address": v.address, "connected": v.media_up, "controlling": v.controlling,
+                         "seconds": int(now - v.joined)} for v in list(self.viewers.values())],
+        }
+
     def broadcast_viewers(self):
         # Coalesced: however many changes come in one turn of the loop (a viewer firing control
         # requests, say), every viewer gets one message with the state after them -- so one viewer
@@ -534,6 +560,17 @@ MAX_MESSAGE = 1 << 20     # bytes in one WebSocket message, however it is fragme
 MAX_FRAGMENTS = 64
 MAX_PENDING = 64          # messages waiting to go to one viewer: more, and it is not reading
 WRITE_TIMEOUT = 5.0       # seconds one write may wait for a viewer to take it
+
+
+def is_loopback(address: str) -> bool:
+    """Whether a peer address is this device's own (127.x, ::1, or ::ffff:127.x)."""
+    try:
+        ip = ipaddress.ip_address(address.split("%")[0])
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return ip.is_loopback
 
 
 def hang_up(writer, grace: float | None = None):
@@ -698,6 +735,15 @@ class Server:
         if method != "GET":
             await self._respond(writer, 405, b"", "text/plain")
             return
+        if url.path == "/status":
+            # For the app on this device (RammsUI's Settings > Connections), which has no key and
+            # needs none: viewers' addresses stay on this device.
+            peer = writer.get_extra_info("peername")
+            if not is_loopback(peer[0] if peer else ""):
+                await self._respond(writer, 403, b"status is only served to this device\n", "text/plain")
+                return
+            await self._respond(writer, 200, json.dumps(self.streamer.status()).encode(), "application/json")
+            return
         if not self._allowed(query):
             await self._respond(writer, 403, b"This stream needs its key: open the address with ?key=...\n", "text/plain")
             return
@@ -775,7 +821,7 @@ class Server:
                 hang_up(writer, 2 if flushed else None)
             asyncio.run_coroutine_threadsafe(shut(), loop)
 
-        viewer = Viewer(vid, send, close)
+        viewer = Viewer(vid, send, close, address=peer[0] if peer else "")
 
         def give_up():
             # A page that never answers the offer, or never gets its media connected, would hold a

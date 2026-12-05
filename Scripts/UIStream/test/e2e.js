@@ -100,6 +100,16 @@ const status = (page) => page.textContent('#status');
   check("A's clicks no longer reach the app", appLines().length === before);
   p = await pagePoint(b, 0.75, 0.75); await b.mouse.click(p.px, p.py); await sleep(800);
   const bTap = appLines().slice(before).find(l => l.startsWith('press'));
+  // /status, for the app on this device: both viewers, connected, B with control.
+  const st = await (await fetch(new (require('url').URL)('/status', URL))).json();
+  const vs = st.viewers || [];
+  check('/status lists both viewers, B with control', vs.length === 2 && vs.every(v => v.connected && v.address === '127.0.0.1') &&
+    vs.filter(v => v.controlling).length === 1 && st.streaming === true && st.width === +(process.env.EXPW || 1080), JSON.stringify(st).slice(0, 300));
+  const lan = Object.values(require('os').networkInterfaces()).flat().find(i => i.family === 'IPv4' && !i.internal);
+  if (lan) {
+    const r = await fetch(`http://${lan.address}:${new (require('url').URL)(URL).port}/status`).catch(() => null);
+    check('and is refused to anyone but this device', r && r.status === 403, r ? String(r.status) : 'no answer');
+  } else console.log('  (no LAN address here: the /status refusal is not checked)');
   check("B's do", !!bTap && Math.abs(Number(bTap.split(' ')[1]) - 809) <= 3 && Math.abs(Number(bTap.split(' ')[2]) - 1439) <= 3, bTap || 'none');
 
   // 5. B leaves holding the button: the button is let go.
