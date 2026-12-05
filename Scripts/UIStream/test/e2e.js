@@ -92,6 +92,10 @@ const status = (page) => page.textContent('#status');
   await a.mouse.wheel(0, 2500); await sleep(1200);
   const big = appLines().slice(before).filter(l => l.startsWith('wheel-down')).length;
   check('a 25-step scroll arrives whole', big === 25, `${big} steps`);
+  // Ctrl + wheel is a trackpad's pinch: not sent as scrolling.
+  before = appLines().length;
+  await a.keyboard.down('Control'); await a.mouse.wheel(0, 300); await a.keyboard.up('Control'); await sleep(800);
+  check('a pinch (Ctrl + wheel) does not scroll', !appLines().slice(before).some(l => l.startsWith('wheel')), appLines().slice(before).join(' | '));
 
   // The page losing pointer capture mid-drag, with no pointerup: the button is let go.
   p = await pagePoint(a, 0.6, 0.6); await a.mouse.move(p.px, p.py); await a.mouse.down(); await a.mouse.move(p.px + 3, p.py + 3); await sleep(300);

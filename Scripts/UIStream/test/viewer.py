@@ -42,6 +42,8 @@ class WS:
         u = urlsplit(url)
         host, port = u.hostname, u.port or 80
         self.sock = socket.create_connection((host, port), timeout=5)
+        if ":" in host:
+            host = f"[{host}]"  # an IPv6 literal, bracketed in Host and Origin as in the URL
         key = base64.b64encode(os.urandom(16)).decode()
         path = "/ws" + (("?" + u.query) if u.query else "")
         req = (f"GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nOrigin: http://{host}:{port}\r\n"
@@ -141,13 +143,23 @@ class Viewer:
         self.webrtc.connect("pad-added", self._on_pad)
         bus = self.pipe.get_bus()
         bus.add_signal_watch()
-        bus.connect("message::error", lambda _b, m: print("pipeline error:", m.parse_error()[0].message, m.parse_error()[1], flush=True))
+        self.errors = 0
+        bus.connect("message::error", self._on_error)
         self.webrtc.connect("on-ice-candidate", lambda _w, m, c: self.ws.send(
             {"type": "ice", "candidate": c, "sdpMLineIndex": m}))
         self.webrtc.connect("on-data-channel", self._on_channel)
         self.pipe.set_state(Gst.State.PLAYING)
         self.ws = WS(args.url, self._on_ws)
         self.ws.start()  # only now: answering an offer sends through self.ws
+
+    def _on_error(self, _bus, msg):
+        err, detail = msg.parse_error()
+        self.errors += 1
+        print("pipeline error:", err.message, detail, flush=True)
+
+    def input_ready(self):
+        return self.channel is not None and \
+            self.channel.get_property("ready-state") == GstWebRTC.WebRTCDataChannelState.OPEN
 
     # ── signalling ──
     def _on_ws(self, msg):
@@ -266,6 +278,7 @@ class Viewer:
                         break
                     time.sleep(0.1)
             elif word == "release":
+                time.sleep(0.2)  # input goes over the data channel, this over the WebSocket: let it land first
                 self.ws.send({"type": "control", "want": False})
                 time.sleep(0.3)
             elif word == "tap":
@@ -307,10 +320,15 @@ def main():
     threading.Thread(target=loop.run, daemon=True).start()
     v = Viewer(args)
     deadline = time.monotonic() + args.seconds
-    while v.frames == 0 and time.monotonic() < deadline:
+    # A script waits for video and for the input channel: control is granted over the WebSocket, and
+    # taps sent before the channel opens would be lost.
+    while (v.frames == 0 or (args.script and not v.input_ready())) and time.monotonic() < deadline:
         time.sleep(0.1)
-    if v.frames and args.script:
+    script_ran = bool(v.frames and args.script and v.input_ready())
+    if script_ran:
         v.run_script(args.script)
+    elif args.script:
+        print("no video or input channel in time: the script did not run", flush=True)
     while time.monotonic() < deadline:
         time.sleep(0.1)
     if args.snapshot:
@@ -322,7 +340,10 @@ def main():
     v.ws.close()
     print(json.dumps({"frames": v.frames, "size": v.size, "first_frame_s": v.first_frame_at and round(v.first_frame_at, 2),
                       "control_granted": v.control_granted, "events": [e.get("type") for e in v.events][:12]}))
-    sys.exit(0 if v.frames else 1)
+    recorded = not args.record or (v.errors == 0 and os.path.exists(args.record) and os.path.getsize(args.record) > 0)
+    if not recorded:
+        print(f"recording failed: {args.record}", flush=True)
+    sys.exit(0 if v.frames and recorded and (script_ran or not args.script) else 1)
 
 
 if __name__ == "__main__":

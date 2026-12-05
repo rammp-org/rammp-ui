@@ -176,16 +176,20 @@ video.addEventListener("pointerdown", (e) => {
   if (!controlling) return;
   if (e.pointerType === "touch") {
     e.preventDefault();
-    touches.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
-    if (touches.size === 2 && pendingDown && !down) {
+    // Only fingers that take part are tracked: one landing on the picture, as the first of a gesture
+    // or as the second within the wait. Others (on the letterbox, a third, any mid-drag or
+    // mid-scroll) are ignored, and never become one of the scroll's two.
+    const p = toPicture(e);
+    if (!p || !p.inside || down || scroll) return;
+    if (touches.size === 1 && pendingDown) {
       // A second finger before the first pressed: scroll instead.
+      touches.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
       cancelPending();
       const m = midpoint(); scroll = { y: m.clientY, acc: 0, at: toPicture(m) };
       return;
     }
-    if (touches.size > 1 || down || scroll) return;  // more fingers mid-drag or mid-scroll: ignored
-    const p = toPicture(e);
-    if (!p || !p.inside) return;
+    if (touches.size) return;
+    touches.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
     video.setPointerCapture(e.pointerId);
     pendingDown = { id: e.pointerId, p };
     pendingTimer = setTimeout(pressPending, TOUCH_WAIT);
@@ -237,7 +241,7 @@ video.addEventListener("pointercancel", up);
 video.addEventListener("lostpointercapture", up);
 video.addEventListener("contextmenu", (e) => controlling && e.preventDefault());
 video.addEventListener("wheel", (e) => {
-  if (!controlling) return;
+  if (!controlling || e.ctrlKey) return;  // Ctrl: a trackpad's pinch, which isn't sent
   e.preventDefault();
   const p = toPicture(e);
   if (!p || !p.inside) return;
