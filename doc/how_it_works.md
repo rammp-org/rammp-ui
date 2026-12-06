@@ -213,7 +213,7 @@ app.
 
 | Module | What it does |
 |---|---|
-| **`RammpUI`** (`Source/RammpUI`) | The game module. At startup it puts the build's `git describe` into the project settings, where Settings › About reads it. It also adapts the project's Blueprint cameras to RammsUI's interfaces with components that subsystems add at runtime, so the Blueprints are left untouched. `URammpCameraZoomComponent` forwards RammsUI's zoom controls to `BPI_Zoomable` cameras. `URammpOrbitPointComponent` moves the orbit camera's pivot ahead of the chair, by the **Orbit point ahead of the chair** setting. |
+| **`RammpUI`** (`Source/RammpUI`) | The game module. At startup it puts the build's `git describe` into the project settings, where Settings › About reads it. It also adapts the project's Blueprint cameras to RammsUI's interfaces with components that subsystems add at runtime, so the Blueprints are left untouched. `URammpCameraZoomComponent` forwards RammsUI's zoom controls to `BPI_Zoomable` cameras. `URammpOrbitPointComponent` moves the orbit camera's pivot ahead of the chair, by the **Orbit point ahead of the chair** setting, and turns the view by itself while the **Turntable** setting is on (or at the rate the console variable `ramms.Orbit.Turntable` sets, when not 0). |
 | **`RammpUIStartup`** (`Source/RammpUIStartup`) | Loads at `PostConfigInit`, before Remote Control. Outside the editor, Remote Control's web servers start only with `-RCWebControlEnable`, so this module adds the flag unless `-RCWebControlDisable` is given. |
 
 ## The 3D view
