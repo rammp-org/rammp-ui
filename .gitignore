@@ -83,3 +83,7 @@ DerivedDataCache/*
 Packaged/
 Plugins/RemoteControl
 Plugins/WebSocketNetworking
+
+# Python bytecode (the UI streamer and its tests)
+__pycache__/
+*.pyc

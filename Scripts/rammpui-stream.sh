@@ -4,10 +4,12 @@
 #
 #   ./rammpui-stream.sh [options]        then open http://<jetson>:8080/ on a phone, tablet or laptop
 #
-# It captures the X display RammpUI runs on, encodes it with the Jetson's hardware H.264 encoder and
-# sends it to each viewer over WebRTC. A viewer can switch on Control in the page to drive the UI
-# with taps and drags (one viewer at a time; --no-control for view only). The capture and encoder
-# run only while someone watches.
+# It takes RammpUI's own frames over RammpUI's local link (127.0.0.1:30040) -- with a window, or
+# headless (-RenderOffScreen, no X server) -- encodes them with the Jetson's hardware H.264 encoder
+# and sends them to each viewer over WebRTC. A viewer can switch on Control in the page to drive the
+# UI with taps and drags, which RammpUI applies itself (one viewer at a time; --no-control for view
+# only). The capture and encoder run only while someone watches. --source x captures the X display
+# instead, for a package built before the link.
 #
 # Options (./rammpui-stream.sh --help for all): --port (8080), --fps (30), --bitrate in kbit/s
 # (6000), --scale (1.0), --no-control, --key (viewers then open http://<jetson>:8080/?key=<key>),
@@ -22,6 +24,7 @@
 # Scripts/BuildLinuxArm64.ps1 puts this script, and UIStream/ beside it, in every Jetson package.
 
 HERE=$(dirname "$(readlink -f "$0")")
+# DISPLAY / XAUTHORITY: only --source x uses them.
 export DISPLAY="${DISPLAY:-:0}"
 # The desktop's X server wants its cookie; the bare X session (rammpui-x.sh) has none.
 if [ -z "$XAUTHORITY" ]; then
