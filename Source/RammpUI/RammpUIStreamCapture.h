@@ -8,7 +8,10 @@
 
 #include <atomic>
 
+class FEvent;
 class FRHIGPUTextureReadback;
+class FRunnable;
+class FRunnableThread;
 class ISlateViewportProvider;
 class SWindow;
 
@@ -20,7 +23,9 @@ class SWindow;
  * Nothing is read back until Start, and nothing after Stop. While capturing, a frame is copied on
  * the GPU at most Fps times a second and read back asynchronously (a few frames in flight), so the
  * render thread never waits for the GPU; a frame whose readback is still in flight when the next is
- * due is skipped, not queued. A back buffer that is not BGRA8 (A2B10G10R10, the desktop default) is
+ * due is skipped, not queued. A readback is handed on as soon as the GPU has finished it, not at the
+ * next present (a frame later): while any is in flight, a thread of its own asks the render thread to
+ * look every couple of milliseconds. A back buffer that is not BGRA8 (A2B10G10R10, the desktop default) is
  * converted on the GPU first.
  */
 class FRammpUIStreamCapture : public TSharedFromThis<FRammpUIStreamCapture, ESPMode::ThreadSafe>
@@ -34,9 +39,9 @@ public:
 	explicit FRammpUIStreamCapture(FOnFrame InOnFrame);
 	~FRammpUIStreamCapture();
 
-	/** Game thread: hooks Slate's back buffer. Call once, after construction (it needs a shared ref). */
+	/** Game thread: hooks Slate's back buffer and starts the readback poller. Call once, after construction (it needs a shared ref). */
 	void Register();
-	/** Game thread: unhooks it. Frames still in flight are dropped. */
+	/** Game thread: unhooks it and stops the poller. Frames still in flight are dropped. */
 	void Unregister();
 
 	/** Any thread: capture at most Fps frames a second (again with another Fps: change it). */
@@ -89,6 +94,11 @@ private:
 	void OnBackBufferReady(SWindow& Window, ISlateViewportProvider& ViewportProvider);
 	/** Render thread: hands on every readback that has landed. */
 	void CollectReadbacks();
+	/** Render thread: NumInFlight from the slots, and the poller woken when there are any. */
+	void UpdateInFlight();
+	/** Poller thread: while readbacks are in flight, has the render thread collect them every few ms. */
+	void PollLoop();
+	class FPoller;
 	/** Render thread: drops every readback (stopped, or the size changed). */
 	void ResetSlots();
 	/** Render thread: frees the readbacks, the conversion texture and the payloads (nobody is watching). */
@@ -110,6 +120,14 @@ private:
 	std::atomic<uint64> NotDue{ 0 };
 	std::atomic<uint64> AllInFlight{ 0 };
 	std::atomic<uint64> Captured{ 0 };
+
+	// The poller: started by Register, stopped by Unregister.
+	std::atomic<int32>	  NumInFlight{ 0 };			 // readbacks the GPU has yet to finish (render thread writes)
+	std::atomic<bool>	  bCollectQueued{ false };	 // a collect is on its way to the render thread
+	std::atomic<bool>	  bPolling{ false };		 // false: the poller stops, and a collect still on its way does nothing
+	FEvent*				  PollWake = nullptr;		 // wakes the poller when a readback starts
+	TUniquePtr<FRunnable> PollerRunnable;
+	FRunnableThread*	  PollerThread = nullptr;
 
 	// Render thread only.
 	FSlot		   Slots[NumSlots];

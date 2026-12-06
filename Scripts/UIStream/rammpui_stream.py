@@ -529,16 +529,26 @@ def pick_encoder(wanted: str) -> str:
                        "gstreamer1.0-plugins-ugly (x264) or gstreamer1.0-plugins-bad (openh264)")
 
 
+def _has_property(factory: str, prop: str) -> bool:
+    """Whether an element of this factory has this property (older JetPacks' encoders lack some)."""
+    element = Gst.ElementFactory.make(factory)
+    return element is not None and element.find_property(prop) is not None
+
+
 def encode_chain(encoder: str, width: int, height: int, fps: int, kbps: int) -> str:
     """Raw frames from ximagesrc (BGRx) -> constrained-baseline H.264 byte-stream, a keyframe every
     2 s (and on request, when a viewer joins). Baseline: every browser decodes it."""
     gop = max(1, 2 * fps)
     if encoder == "nvv4l2h264enc":
         # nvvidconv: system-memory BGRx into NVMM NV12 (and the scale) on the VIC, not the CPU.
+        # poc-type=2: picture order is decode order, which the stream then says. Without it a decoder
+        # may hold decoded frames back in case one comes out of order (none ever does: no B-frames),
+        # and the Jetson's own did -- 4 to 10 frames, 0.15-0.4 s of delay.
+        poc = " poc-type=2" if _has_property("nvv4l2h264enc", "poc-type") else ""
         return (f"nvvidconv ! video/x-raw(memory:NVMM),format=NV12,width={width},height={height} ! "
                 f"nvv4l2h264enc name=enc bitrate={kbps * 1000} control-rate=1 profile=0 "
                 f"iframeinterval={gop} idrinterval={gop} insert-sps-pps=true maxperf-enable=true "
-                f"preset-level=1 ! video/x-h264,stream-format=byte-stream")
+                f"preset-level=1{poc} ! video/x-h264,stream-format=byte-stream")
     raw = f"videoconvert ! videoscale ! video/x-raw,format=I420,width={width},height={height}"
     if encoder == "x264enc":
         return (f"{raw} ! "

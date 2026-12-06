@@ -246,7 +246,8 @@ the touchscreen's size, then the streamer:
 ### Frame rate and scalability
 
 `Config/LinuxArm64/LinuxArm64GameUserSettings.ini`:
-- **Frame cap:** 24 fps.
+- **Frame cap:** 30 fps. A cap keeps a share of the Orin for the robot's other
+  processes; at 30 the UI's GPU work (~25 ms a frame) still fits.
 - **Medium (`1`):** global illumination, shadows, reflections, post-process and
   anti-aliasing. At reflections `1`, Lumen reflections are off and screen-space
   reflections are used. The other groups stay at Epic.

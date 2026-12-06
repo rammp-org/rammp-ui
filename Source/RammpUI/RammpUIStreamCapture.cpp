@@ -4,8 +4,13 @@
 
 #include "CommonRenderResources.h"
 #include "Framework/Application/SlateApplication.h"
+#include "Async/TaskGraphInterfaces.h"
 #include "GlobalShader.h"
+#include "HAL/Event.h"
+#include "HAL/PlatformProcess.h"
 #include "HAL/PlatformTime.h"
+#include "HAL/Runnable.h"
+#include "HAL/RunnableThread.h"
 #include "Modules/ModuleManager.h"
 #include "PipelineStateCache.h"
 #include "RHICommandList.h"
@@ -79,6 +84,21 @@ namespace RammpUIStreamCapture
 
 using namespace RammpUIStreamCapture;
 
+class FRammpUIStreamCapture::FPoller : public FRunnable
+{
+public:
+	explicit FPoller(FRammpUIStreamCapture& InCapture)
+		: Capture(InCapture) {}
+	virtual uint32 Run() override
+	{
+		Capture.PollLoop();
+		return 0;
+	}
+
+private:
+	FRammpUIStreamCapture& Capture;
+};
+
 FRammpUIStreamCapture::FRammpUIStreamCapture(FOnFrame InOnFrame)
 	: OnFrame(MoveTemp(InOnFrame))
 {
@@ -88,6 +108,11 @@ FRammpUIStreamCapture::~FRammpUIStreamCapture()
 {
 	// The render thread owns the readbacks and the conversion texture: they go with this object, which
 	// the render thread no longer reaches once the delegate is removed (Unregister, then a flush).
+	check(!PollerThread); // Unregister first
+	if (PollWake)
+	{
+		FPlatformProcess::ReturnSynchEventToPool(PollWake);
+	}
 }
 
 void FRammpUIStreamCapture::Register()
@@ -96,6 +121,16 @@ void FRammpUIStreamCapture::Register()
 	if (!DelegateHandle.IsValid() && FSlateApplication::IsInitialized() && FSlateApplication::Get().GetRenderer())
 	{
 		DelegateHandle = FSlateApplication::Get().GetRenderer()->OnBackBufferReadyToPresent().AddSP(this, &FRammpUIStreamCapture::OnBackBufferReady);
+	}
+	if (!PollerThread && FPlatformProcess::SupportsMultithreading())
+	{
+		if (!PollWake)
+		{
+			PollWake = FPlatformProcess::GetSynchEventFromPool(false);
+		}
+		bPolling = true;
+		PollerRunnable = MakeUnique<FPoller>(*this);
+		PollerThread = FRunnableThread::Create(PollerRunnable.Get(), TEXT("RammpUIStreamReadback"), 0, TPri_AboveNormal);
 	}
 }
 
@@ -108,7 +143,63 @@ void FRammpUIStreamCapture::Unregister()
 		FSlateApplication::Get().GetRenderer()->OnBackBufferReadyToPresent().Remove(DelegateHandle);
 	}
 	DelegateHandle.Reset();
+	bPolling = false; // a collect still on its way to the render thread does nothing
+	if (PollerThread)
+	{
+		PollWake->Trigger();
+		PollerThread->WaitForCompletion();
+		delete PollerThread;
+		PollerThread = nullptr;
+		PollerRunnable.Reset();
+	}
 	FlushRenderingCommands(); // no OnBackBufferReady still running on the render thread after this
+}
+
+void FRammpUIStreamCapture::PollLoop()
+{
+	// The render thread looks at the readbacks only when Slate presents -- a frame (33 ms at 30 fps)
+	// after the copy was queued, though the GPU finishes it within the frame it was drawn in. So while
+	// any is in flight, this asks the render thread to collect every 2 ms: a task on the render thread,
+	// at most one at a time. Checking a readback there is cheap and never waits (Lock only maps a
+	// staging texture whose fence has passed).
+	const TWeakPtr<FRammpUIStreamCapture, ESPMode::ThreadSafe> Weak = AsWeak();
+	while (bPolling.load())
+	{
+		if (NumInFlight.load() == 0)
+		{
+			PollWake->Wait(FTimespan::FromMilliseconds(100));
+			continue;
+		}
+		if (!bCollectQueued.exchange(true))
+		{
+			FFunctionGraphTask::CreateAndDispatchWhenReady([Weak]() {
+				if (const TSharedPtr<FRammpUIStreamCapture, ESPMode::ThreadSafe> This = Weak.Pin())
+				{
+					This->bCollectQueued = false;
+					if (This->bPolling.load() && This->bCapturing.load())
+					{
+						This->CollectReadbacks();
+					}
+				}
+			},
+				TStatId(), nullptr, ENamedThreads::GetRenderThread());
+		}
+		FPlatformProcess::SleepNoStats(0.002f);
+	}
+}
+
+void FRammpUIStreamCapture::UpdateInFlight()
+{
+	int32 Count = 0;
+	for (const FSlot& Slot : Slots)
+	{
+		Count += Slot.bInFlight ? 1 : 0;
+	}
+	NumInFlight = Count;
+	if (Count > 0 && PollWake)
+	{
+		PollWake->Trigger();
+	}
 }
 
 void FRammpUIStreamCapture::Start(int32 Fps)
@@ -257,6 +348,7 @@ void FRammpUIStreamCapture::OnBackBufferReady(SWindow& Window, ISlateViewportPro
 	Free->Epoch = SeenEpoch;
 	Free->CaptureTimeUs = Now;
 	++Captured;
+	UpdateInFlight();
 	// The next frame is due a period after this one was -- or, after a stall, a period from now.
 	NextDueUs = (NextDueUs == 0 || Now > NextDueUs + Interval) ? Now + Interval : NextDueUs + Interval;
 
@@ -319,6 +411,7 @@ void FRammpUIStreamCapture::CollectReadbacks()
 		Slot->Readback->Unlock();
 		OnFrame(Payload, Slot->Epoch);
 	}
+	UpdateInFlight();
 }
 
 FRammpUIStreamCapture::FFrame FRammpUIStreamCapture::AcquirePayload(int32 Bytes)
@@ -374,5 +467,6 @@ void FRammpUIStreamCapture::ResetSlots()
 	{
 		Slot.bInFlight = false;
 	}
+	NumInFlight = 0;
 	NextDueUs = 0;
 }

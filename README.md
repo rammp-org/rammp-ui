@@ -137,7 +137,7 @@ style, detections, zoom without a pinch, interface size) appear in the browser c
 
 **On the Jetson**
 - **Packages for Linux arm64,** cross-compiled from Windows. They are tuned for the
-  AGX Orin: a newer Vulkan loader, a 24 fps cap, Medium scalability and touch fixes.
+  AGX Orin: a newer Vulkan loader, a 30 fps cap, Medium scalability and touch fixes.
 - **A bare X session** (`rammpui-x.sh`) with only the app in it, rotated for the
   portrait touchscreen.
 - **The UI stream** (`rammpui-stream.sh`): the screen over WebRTC to browsers on the

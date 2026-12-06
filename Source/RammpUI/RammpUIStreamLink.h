@@ -22,8 +22,9 @@ class SWindow;
  * -game), never in the editor, and costs nothing while no streamer asks for frames.
  *
  * Threads: one receives (and accepts a new streamer), one sends -- only the newest frame, so a slow
- * streamer costs frames, never memory or latency -- and the game thread's ticker follows the game
- * window and applies the input.
+ * streamer costs frames, never memory or latency -- and the game thread follows the game window (its
+ * ticker) and applies the input where the engine samples the platform's, so a tap is handled in the
+ * frame it arrives before, as a real one is.
  */
 class FRammpUIStreamLink : public TSharedFromThis<FRammpUIStreamLink, ESPMode::ThreadSafe>
 {
@@ -44,6 +45,8 @@ private:
 	bool Listen();
 	void CloseOwner();
 	bool TickGame(float DeltaSeconds);
+	/** Game thread, as the engine samples input (before the game and Slate tick): the streamer's pointer. */
+	void ApplyInput();
 
 	// Receiver thread.
 	void ReceiveLoop();
@@ -85,6 +88,7 @@ private:
 	FRunnableThread*		   ReceiverThread = nullptr;
 	FRunnableThread*		   SenderThread = nullptr;
 	FTSTicker::FDelegateHandle TickHandle;
+	FDelegateHandle			   SamplingInputHandle;
 
 	// Game thread only.
 	TWeakPtr<SWindow> Window;

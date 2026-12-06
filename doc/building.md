@@ -132,7 +132,7 @@ The script does more than package:
    whatever your checkout has.
 
 The package's Jetson settings live in `Config/LinuxArm64/`:
-- a 24 fps cap and Medium scalability for GI, shadows, reflections, post-process and
+- a 30 fps cap and Medium scalability for GI, shadows, reflections, post-process and
   anti-aliasing (`LinuxArm64GameUserSettings.ini`);
 - classic Vulkan render passes, which the Orin's driver needs
   (`LinuxArm64Engine.ini`);

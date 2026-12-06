@@ -12,6 +12,7 @@
 #include "HAL/RunnableThread.h"
 #include "Interfaces/IPv4/IPv4Address.h"
 #include "Interfaces/IPv4/IPv4Endpoint.h"
+#include "Misc/CoreDelegates.h"
 #include "Misc/ScopeLock.h"
 #include "RammpUIOffScreen.h"
 #include "RammpUIStreamCapture.h"
@@ -150,6 +151,9 @@ TSharedPtr<FRammpUIStreamLink, ESPMode::ThreadSafe> FRammpUIStreamLink::Create(i
 	Link->ReceiverThread = FRunnableThread::Create(Link->ReceiverRunnable.Get(), TEXT("RammpUIStreamReceive"));
 	Link->SenderThread = FRunnableThread::Create(Link->SenderRunnable.Get(), TEXT("RammpUIStreamSend"));
 	Link->TickHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateRaw(Link.Get(), &FRammpUIStreamLink::TickGame));
+	// Not in the ticker, which runs after Slate has ticked and painted: a tap applied there is handled
+	// a frame later than a real one, and one that arrives while the frame cap sleeps waits a frame more.
+	Link->SamplingInputHandle = FCoreDelegates::OnSamplingInput.AddRaw(Link.Get(), &FRammpUIStreamLink::ApplyInput);
 	return Link;
 }
 
@@ -214,6 +218,7 @@ void FRammpUIStreamLink::Shutdown()
 	check(IsInGameThread());
 	bStopping = true;
 	FTSTicker::GetCoreTicker().RemoveTicker(TickHandle);
+	FCoreDelegates::OnSamplingInput.Remove(SamplingInputHandle);
 	if (Capture)
 	{
 		Capture->Unregister();
@@ -258,6 +263,16 @@ void FRammpUIStreamLink::Shutdown()
 
 // ── game thread ──────────────────────────────────────────────
 
+void FRammpUIStreamLink::ApplyInput()
+{
+	TSharedPtr<SWindow> GameWindow;
+	if (GEngine && GEngine->GameViewport)
+	{
+		GameWindow = GEngine->GameViewport->GetWindow();
+	}
+	Input->Tick(GameWindow);
+}
+
 bool FRammpUIStreamLink::TickGame(float DeltaSeconds)
 {
 	TSharedPtr<SWindow> GameWindow;
@@ -266,7 +281,6 @@ bool FRammpUIStreamLink::TickGame(float DeltaSeconds)
 		GameWindow = GEngine->GameViewport->GetWindow();
 	}
 	Capture->SetTargetWindow(GameWindow.Get());
-	Input->Tick(GameWindow);
 
 	// Off-screen with a size asked for (-ResX/-ResY), the window starts at the size UE limited it to and
 	// is resized once it is up (FRammpUIModule). Until it has the size asked for -- or 5 s, if it
