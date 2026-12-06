@@ -5,6 +5,7 @@
 #include "Components/SceneComponent.h"
 #include "EngineUtils.h"
 #include "Engine/World.h"
+#include "HAL/IConsoleManager.h"
 #include "GameFramework/Actor.h"
 #include "RammsUserSettings.h"
 #include "UObject/UnrealType.h"
@@ -15,6 +16,9 @@ namespace RammpOrbitPoint
 {
 	// OrbitBlueprint's component it orbits around.
 	static const FName OrbitPointName(TEXT("OrbitPoint"));
+
+	static TAutoConsoleVariable<float> CVarTurntable(TEXT("ramms.Orbit.Turntable"), 0.0f,
+		TEXT("Turn the 3D view around its orbit point by itself, in degrees a second (negative: the other way). 0: as the Turntable setting says."));
 
 	/** The top of Actor's attachment chain: the wheelchair, for the orbit camera in BP_MobileViews. */
 	static const AActor* Chair(const AActor* Actor)
@@ -100,6 +104,41 @@ void URammpOrbitPointComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 	}
 	// Every frame, not only while easing: the chair may turn under a parent that doesn't.
 	Place(CurrentAheadCM);
+
+	const float Rate = GetTurntableRate();
+	if (Rate != 0.0f)
+	{
+		Turn(Rate * DeltaTime);
+	}
+}
+
+float URammpOrbitPointComponent::GetTurntableRate()
+{
+	const float Override = CVarTurntable.GetValueOnGameThread();
+	if (Override != 0.0f)
+	{
+		return Override;
+	}
+	const URammsUserSettings* Settings = URammsUserSettings::Get();
+	return Settings->bTurntable ? Settings->TurntableDegreesPerSecond : 0.0f;
+}
+
+void URammpOrbitPointComponent::Turn(float Degrees)
+{
+	// The whole rig turns about its root, which is where the orbit point is (the Blueprint resets its
+	// OrbitPoint to the root): the camera keeps its own yaw, pitch and distance relative to it, so the
+	// view goes round the point. The root's own yaw, about its up axis.
+	USceneComponent* Root = GetOwner() ? GetOwner()->GetRootComponent() : nullptr;
+	if (!Root)
+	{
+		return;
+	}
+	Root->AddLocalRotation(FRotator(0.0f, Degrees, 0.0f));
+	if (!bTurnLogged)
+	{
+		bTurnLogged = true;
+		UE_LOG(LogRammpOrbit, Log, TEXT("Turntable: turning %s about its root"), *GetOwner()->GetName());
+	}
 }
 
 // ── URammpOrbitPointSubsystem ──────────────────────────
