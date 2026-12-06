@@ -7,6 +7,7 @@
 #include "Misc/Parse.h"
 #include "Modules/ModuleManager.h"
 #include "Engine/Engine.h"
+#include "Containers/Ticker.h"
 #include "Engine/GameViewportClient.h"
 #include "RammpUIOffScreen.h"
 #include "RammpUIStreamLink.h"
@@ -51,31 +52,36 @@ public:
 private:
 	/**
 	 * Off-screen, the size asked for with -ResX/-ResY: UE limits the window to the display its dummy
-	 * video driver reports (1066x600 on Linux), so it comes out 1280x720. A resize once the engine is up
-	 * is not limited -- as r.SetRes does it, but without the console, so a Shipping build gets it too.
-	 * Before the first map loads, so the first frame is already the size asked for.
+	 * video driver reports (1066x600 on Linux), so it comes out 1280x720. A resize once the window is up
+	 * is not limited, so RammpUI asks for the size again then, as r.SetRes from the console does -- but
+	 * without the console, so a Shipping build gets it too.
+	 *
+	 * Not at engine init: the window has no size yet (0x0), and a resize then left Slate's input aimed
+	 * at the wrong widgets (a tap on the settings button went to the 3D view; seen on the Jetson). Once
+	 * the viewport has a size of its own, the engine applies the request on its next tick, as it does
+	 * the console's. The UI stream link holds frames back until the size has taken (RammpUIStreamLink).
 	 */
-	void ApplyOffScreenResolution()
+	void ApplyOffScreenResolutionWhenReady()
 	{
 		const FIntPoint Size = RammpUIOffScreen::RequestedSize();
-		FSceneViewport* Viewport = GEngine && GEngine->GameViewport ? GEngine->GameViewport->GetGameViewport() : nullptr;
-		if (Size == FIntPoint::ZeroValue || !Viewport)
+		if (Size == FIntPoint::ZeroValue)
 		{
 			return;
 		}
-		if (Viewport->GetSizeXY() == Size)
-		{
-			return;
-		}
-		UE_LOG(LogTemp, Log, TEXT("RammpUI off-screen: the window came out %dx%d; resizing it to the %dx%d asked for"),
-			Viewport->GetSizeXY().X, Viewport->GetSizeXY().Y, Size.X, Size.Y);
-		// The engine's record of the resolution, and r.SetRes, say the same, so nothing that applies
-		// r.SetRes later (any console variable change does) puts the old size back.
-		GSystemResolution.ResX = Size.X;
-		GSystemResolution.ResY = Size.Y;
-		GSystemResolution.WindowMode = EWindowMode::Windowed;
-		FSystemResolution::RequestResolutionChange(Size.X, Size.Y, EWindowMode::Windowed);
-		Viewport->ResizeFrame(Size.X, Size.Y, EWindowMode::Windowed);
+		OffScreenResolutionTicker = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Size](float) {
+			const FSceneViewport* Viewport = GEngine && GEngine->GameViewport ? GEngine->GameViewport->GetGameViewport() : nullptr;
+			if (!Viewport || Viewport->GetSizeXY().X <= 0 || Viewport->GetSizeXY().Y <= 0)
+			{
+				return true; // no window, or none with a size, yet
+			}
+			if (Viewport->GetSizeXY() != Size)
+			{
+				UE_LOG(LogTemp, Log, TEXT("RammpUI off-screen: the window came out %dx%d; asking for the %dx%d of -ResX/-ResY"),
+					Viewport->GetSizeXY().X, Viewport->GetSizeXY().Y, Size.X, Size.Y);
+				FSystemResolution::RequestResolutionChange(Size.X, Size.Y, EWindowMode::Windowed);
+			}
+			return false;
+		}));
 	}
 
 	void StartStreamLink()
@@ -84,7 +90,7 @@ private:
 		{
 			return;
 		}
-		ApplyOffScreenResolution();
+		ApplyOffScreenResolutionWhenReady();
 		int32 Port = RammpUIStream::DefaultPort;
 		FParse::Value(FCommandLine::Get(), TEXT("RammpUIStreamPort="), Port);
 		StreamLink = FRammpUIStreamLink::Create(Port);
@@ -92,6 +98,11 @@ private:
 
 	void StopStreamLink()
 	{
+		if (OffScreenResolutionTicker.IsValid())
+		{
+			FTSTicker::GetCoreTicker().RemoveTicker(OffScreenResolutionTicker);
+			OffScreenResolutionTicker.Reset();
+		}
 		if (StreamLink)
 		{
 			StreamLink->Shutdown();
@@ -102,6 +113,7 @@ private:
 	TSharedPtr<FRammpUIStreamLink, ESPMode::ThreadSafe> StreamLink;
 	FDelegateHandle										PostEngineInitHandle;
 	FDelegateHandle										PreExitHandle;
+	FTSTicker::FDelegateHandle							OffScreenResolutionTicker;
 };
 
 IMPLEMENT_PRIMARY_GAME_MODULE(FRammpUIModule, RammpUI, "RammpUI");

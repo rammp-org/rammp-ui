@@ -269,7 +269,7 @@ bool FRammpUIStreamLink::TickGame(float DeltaSeconds)
 	Input->Tick(GameWindow);
 
 	// Off-screen with a size asked for (-ResX/-ResY), the window starts at the size UE limited it to and
-	// is resized as the engine comes up (FRammpUIModule). Until it has the size asked for -- or 5 s, if it
+	// is resized once it is up (FRammpUIModule). Until it has the size asked for -- or 5 s, if it
 	// never gets there -- the streamer hears no size and gets no frames, so it never builds its stream
 	// for the interim size and restarts it (every viewer reconnecting) when the real one comes.
 	if (!bSizeSettled)

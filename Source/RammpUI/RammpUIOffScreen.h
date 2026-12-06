@@ -12,7 +12,7 @@ namespace RammpUIOffScreen
 	 * The size RammpUI was asked to render at off-screen: -RenderOffScreen with -ResX and -ResY, else
 	 * zero. Off-screen, UE's window is limited to the display its dummy video driver reports (1066x600
 	 * on Linux), so -ResX=1080 -ResY=1920 alone comes out 1280x720; RammpUI applies the size itself once
-	 * the engine is up (FRammpUIModule), and the UI stream link holds back until it has taken.
+	 * its window is up (FRammpUIModule), and the UI stream link holds back until it has taken.
 	 */
 	inline FIntPoint RequestedSize()
 	{

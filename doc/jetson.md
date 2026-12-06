@@ -212,8 +212,9 @@ the touchscreen's size, then the streamer:
   - Off-screen, UE limits its window to the display its dummy video driver reports
     (1066×600), so `-ResX=1080 -ResY=1920` on its own comes out 1280×720, and
     `-windowed` makes it 888×500.
-  - RammpUI applies `-ResX`/`-ResY` itself as it starts, with no console needed, so it
-    works in Shipping too. The first frames are already that size.
+  - RammpUI applies `-ResX`/`-ResY` itself once its window is up, as `r.SetRes` from
+    the console does but with no console needed, so it works in Shipping too. Viewers
+    only ever get that size: the streamer gets no frames until it has taken.
   - Until the window has that size (5 s at most), the streamer gets neither a size
     nor frames. It never builds the stream at the interim size, so viewers don't
     reconnect when the real one arrives.
