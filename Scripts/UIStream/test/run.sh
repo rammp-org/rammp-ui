@@ -1,18 +1,30 @@
 #!/bin/bash
-# End-to-end test of rammpui_stream.py on any Linux machine, no Jetson needed: a virtual X display
-# (Xvfb, portrait like the Jetson's screen) runs testapp.py, a stand-in for RammpUI; the streamer
-# serves it with a software encoder; headless Chromium viewers (Playwright) check the picture, take
-# control, tap and drag, hand control over, and leave.
+# End-to-end test of rammpui_stream.py on any Linux machine, no Jetson needed: a stand-in for RammpUI
+# runs, the streamer serves it with a software encoder, and headless Chromium viewers (Playwright)
+# check the picture, take control, tap and drag, hand control over, and leave. Either source:
+#   SOURCE=x (default)  a virtual X display (Xvfb, portrait like the Jetson's screen) runs testapp.py,
+#                       captured with ximagesrc and driven with XTest (--source x)
+#   SOURCE=rammpui      fakeui.py serves RammpUI's stream link (--source rammpui): no X at all
 #
 #   Scripts/UIStream/test/run.sh                       # x264enc
+#   SOURCE=rammpui Scripts/UIStream/test/run.sh
 #   ENC=openh264enc EXTRA="--scale 0.5 --key k" URL="http://127.0.0.1:8099/?key=k" EXPW=540 EXPH=960 Scripts/UIStream/test/run.sh
 #
-# Needs: xvfb, python3-gi + python3-tk, GStreamer (plugins good/bad/ugly, nice), node + playwright.
+# Needs: xvfb and python3-tk (SOURCE=x), python3-gi, GStreamer (plugins good/bad/ugly, nice), node +
+# playwright.
 set -u
 HERE=$(dirname "$(readlink -f "$0")"); PY=${PYTHON:-python3}
 # Unit checks first (no display, encoder or browser needed).
 $PY "$HERE/unit.py" || exit 1
 T=$(mktemp -d)
+if [ "${SOURCE:-x}" = rammpui ]; then
+    # RammpUI's link on a port of its own, not 30040: a real RammpUI may be running here.
+    LINKPORT=${LINKPORT:-30140}
+    $PY "$HERE/fakeui.py" --port $LINKPORT 1080 1920 > $T/app.log 2>&1 & APP=$!; XV=
+    for _ in $(seq 50); do grep -q ready $T/app.log && break; kill -0 $APP 2>/dev/null || break; sleep 0.1; done
+    grep -q ready $T/app.log || { echo "fakeui.py did not start"; cat $T/app.log; kill $APP 2>/dev/null; exit 2; }
+    SRC="--source rammpui --rammpui-port $LINKPORT"
+else
 # A display of its own, so the test's taps can never land in someone's real session: Xvfb picks a
 # free number (or TEST_DISPLAY, refused if something already has it).
 if [ -n "${TEST_DISPLAY:-}" ]; then
@@ -33,7 +45,9 @@ fi
 sleep 1.5
 DISPLAY=$D $PY "$HERE/testapp.py" 1080 1920 > $T/app.log 2>&1 & APP=$!
 sleep 1.5
-$PY "$HERE/../rammpui_stream.py" --display $D --port 8099 --encoder ${ENC:-x264enc} --connect-timeout 5 ${EXTRA:-} > $T/stream.log 2>&1 & ST=$!
+SRC="--source x --display $D"
+fi
+$PY "$HERE/../rammpui_stream.py" $SRC --port 8099 --encoder ${ENC:-x264enc} --connect-timeout 5 ${EXTRA:-} > $T/stream.log 2>&1 & ST=$!
 # Only once this streamer is serving: if it could not take the port (another streamer has it), the
 # browsers would be testing -- and tapping on -- that one instead.
 for _ in $(seq 100); do grep -q "open http://" $T/stream.log && break; kill -0 $ST 2>/dev/null || break; sleep 0.1; done

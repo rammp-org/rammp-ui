@@ -217,21 +217,26 @@ preset or other unreferenced asset elsewhere needs its folder added there.
 
 `Scripts/UIStream/test/run.sh` tests the streamer on any Linux machine, without a
 Jetson. It runs:
-- a stand-in app (`testapp.py`) on Xvfb;
+- a stand-in for RammpUI: `testapp.py` on Xvfb (`--source x`, the default here), or
+  with `SOURCE=rammpui`, `fakeui.py` serving RammpUI's stream link (no X at all);
 - the streamer, with a software encoder;
 - headless Chromium viewers (Playwright).
 
 The viewers check the picture, control (taps, drags, the wheel and two-finger
-scrolls), handover, the `/status` endpoint and stop/start. It needs `xvfb`,
-`python3-gi`, `python3-tk`, the GStreamer plugins, and `node` with `playwright`.
+scrolls), handover, the `/status` endpoint and stop/start. It needs `python3-gi`,
+the GStreamer plugins, and `node` with `playwright`; `SOURCE=x` also needs `xvfb` and
+`python3-tk`.
 
 ```bash
 Scripts/UIStream/test/run.sh                                   # x264enc
+SOURCE=rammpui Scripts/UIStream/test/run.sh                    # RammpUI's link, no X
 ENC=openh264enc EXTRA="--scale 0.5 --key k" URL="http://127.0.0.1:8099/?key=k" \
     EXPW=540 EXPH=960 Scripts/UIStream/test/run.sh             # another encoder, scaled, with a key
 ```
 
-`unit.py` (run first by `run.sh`) covers the parts that need no display.
+`unit.py` (run first by `run.sh`) covers the parts that need no display, RammpUI's
+stream link included (against a stand-in RammpUI). RammpUI's end of the link is
+`Source/RammpUI/RammpUIStream*`; the protocol is in `RammpUIStreamProtocol.h`.
 
 ### On the Jetson
 

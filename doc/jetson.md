@@ -136,15 +136,18 @@ UE's Pixel Streaming doesn't build for Linux arm64:
 So on the Jetson the UI is streamed from outside the engine, by `rammpui-stream.sh`
 (and `UIStream/`) in each package.
 
-- **How it works:** it captures the X display RammpUI runs on (`ximagesrc`) and
-  encodes it with the Jetson's hardware H.264 encoder (`nvv4l2h264enc`, on the VIC and
-  NVENC, not the CPU). Each viewer gets its own WebRTC connection (`webrtcbin`), and
-  all of them share one capture and one encode.
+- **How it works:** RammpUI reads back each frame it shows and hands it to the
+  streamer over a local link (`127.0.0.1:30040`, only while someone watches). The
+  streamer encodes it with the Jetson's hardware H.264 encoder (`nvv4l2h264enc`, on the
+  VIC and NVENC, not the CPU). Each viewer gets its own WebRTC connection
+  (`webrtcbin`), and all of them share one capture and one encode. Because the frames
+  come from RammpUI itself, it streams the same with a window or
+  [without a screen at all](#streaming-without-a-screen).
 - **Viewing:** open `http://<jetson>:8080/` in a browser on a phone, tablet or laptop
   on the same network. The picture fits the window, and ⛶ goes full screen.
 - **Control:**
-  - **Control** in the page lets that viewer drive the UI. Its input is replayed on the
-    X display as a mouse:
+  - **Control** in the page lets that viewer drive the UI. RammpUI applies its input
+    through the UI as a mouse, without moving the real pointer:
     - a tap is a click and a drag a drag;
     - a mouse wheel, a trackpad's scroll or a two-finger drag scrolls;
     - pinch isn't sent.
@@ -172,7 +175,9 @@ So on the Jetson the UI is streamed from outside the engine, by `rammpui-stream.
 | `--no-control` | | View only |
 | `--key <k>` | | Viewers must open `http://<jetson>:8080/?key=<k>` |
 | `--max-viewers` | 4 | |
-| `--display` | `$DISPLAY`, else `:0` | |
+| `--source` | `rammpui` | `x` captures the X display instead (`ximagesrc`, input by XTest), for a package built before the link |
+| `--rammpui-port` | 30040 | RammpUI's link; RammpUI takes `-RammpUIStreamPort=<port>` (0 turns it off) |
+| `--display` | `$DISPLAY`, else `:0` | `--source x` only |
 
 - **Network:** viewers must be on the robot's network. No STUN or TURN is set up, and
   the WebRTC media goes directly between the two over UDP.
@@ -190,6 +195,35 @@ So on the Jetson the UI is streamed from outside the engine, by `rammpui-stream.
   control unless you pass `--no-control`. `--key` keeps out anyone without the key.
 - **Off the Jetson:** it falls back to software H.264 (`x264enc`, then `openh264enc`).
   [Extending](extending.md#testing) covers its test bench.
+
+### Streaming without a screen
+
+RammpUI doesn't need a screen or an X server to be streamed. Start it off-screen at
+the touchscreen's size, then the streamer:
+
+```bash
+./RammpUI-Arm64.sh -RenderOffScreen -ResX=1080 -ResY=1920 &
+./rammpui-stream.sh
+```
+
+- `-RenderOffScreen` renders with Vulkan and no window, so nothing needs `DISPLAY`.
+- The size is what viewers get. Use `-ResX`/`-ResY` for the portrait touchscreen's,
+  or any other.
+  - Off-screen, UE limits its window to the display its dummy video driver reports
+    (1066×600), so `-ResX=1080 -ResY=1920` on its own comes out 1280×720, and
+    `-windowed` makes it 888×500.
+  - RammpUI applies `-ResX`/`-ResY` itself once its window is up, as `r.SetRes` from
+    the console does but with no console needed, so it works in Shipping too. Viewers
+    only ever get that size: the streamer gets no frames until it has taken.
+  - Until the window has that size (5 s at most), the streamer gets neither a size
+    nor frames. It never builds the stream at the interim size, so viewers don't
+    reconnect when the real one arrives.
+- The streamer waits for RammpUI if it starts first, and reconnects if RammpUI
+  restarts.
+- One streamer per RammpUI. A second one is refused, and its log says so
+  (`RammpUI refused this streamer: RammpUI already has a UI streamer`); stop the
+  other, or give each RammpUI its own `-RammpUIStreamPort` and each streamer the
+  matching `--rammpui-port`.
 
 ## What the launch script does
 
@@ -212,7 +246,8 @@ So on the Jetson the UI is streamed from outside the engine, by `rammpui-stream.
 ### Frame rate and scalability
 
 `Config/LinuxArm64/LinuxArm64GameUserSettings.ini`:
-- **Frame cap:** 24 fps.
+- **Frame cap:** 30 fps. A cap keeps a share of the Orin for the robot's other
+  processes; at 30 the UI's GPU work (~25 ms a frame) still fits.
 - **Medium (`1`):** global illumination, shadows, reflections, post-process and
   anti-aliasing. At reflections `1`, Lumen reflections are off and screen-space
   reflections are used. The other groups stay at Epic.
