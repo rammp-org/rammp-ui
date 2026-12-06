@@ -548,6 +548,11 @@ bool FRammpUIStreamLink::HandleMessage(uint32 Type, const TArray<uint8>& Payload
 	}
 	else if (Kind == TEXT("start") || Kind == TEXT("stop"))
 	{
+		// Under the lock the sender takes to decide to send a frame (SendLoop), so no frame of the capture
+		// before is begun after this: one the sender took already is checked against the new epoch there,
+		// one still waiting goes now, and one the render thread hands over from now on carries the old
+		// epoch, and OnFrame drops it. (Start and Stop only change atomics: nothing waits under the lock.)
+		FScopeLock Lock(&Mutex);
 		if (Kind == TEXT("start"))
 		{
 			int32 Fps = 30;
@@ -558,9 +563,6 @@ bool FRammpUIStreamLink::HandleMessage(uint32 Type, const TArray<uint8>& Payload
 		{
 			Capture->Stop();
 		}
-		// Then a frame still waiting to be sent goes: it was read back for the capture before. (One the
-		// render thread hands over from now on carries the old epoch, and OnFrame drops it.)
-		FScopeLock Lock(&Mutex);
 		PendingFrame.Reset();
 	}
 	// "ping": nothing to do; it only says the streamer is alive (any message does).
@@ -594,11 +596,13 @@ void FRammpUIStreamLink::SendLoop()
 		SendWake->Wait(FTimespan::FromMilliseconds(100));
 		TSharedPtr<FConnection, ESPMode::ThreadSafe>   Conn;
 		TSharedPtr<TArray<uint8>, ESPMode::ThreadSafe> Frame;
+		uint32										   FrameEpoch = 0;
 		TOptional<FString>							   Info;
 		{
 			FScopeLock Lock(&Mutex);
 			Conn = Current;
 			Frame = MoveTemp(PendingFrame);
+			FrameEpoch = PendingFrameEpoch;
 			Info = MoveTemp(PendingInfo);
 			PendingFrame.Reset();
 			PendingInfo.Reset();
@@ -612,6 +616,17 @@ void FRammpUIStreamLink::SendLoop()
 		{
 			const FTCHARToUTF8 Utf8(**Info);
 			bOk = SendMessage(*Conn->Socket, RammpUIStream::EMessage::Info, reinterpret_cast<const uint8*>(Utf8.Get()), Utf8.Length());
+		}
+		if (bOk && Frame)
+		{
+			// The decision to send it is taken under the lock a start or stop takes to change the capture
+			// (HandleMessage): a frame of a capture since stopped or restarted -- one that came in while the
+			// INFO above went out, say -- is dropped here, never begun.
+			FScopeLock Lock(&Mutex);
+			if (FrameEpoch != Capture->GetEpoch() || Conn != Current)
+			{
+				Frame.Reset();
+			}
 		}
 		if (bOk && Frame)
 		{
@@ -650,6 +665,7 @@ void FRammpUIStreamLink::OnFrame(const TSharedRef<TArray<uint8>, ESPMode::Thread
 			++FramesDropped;
 		}
 		PendingFrame = Payload;
+		PendingFrameEpoch = Epoch;
 	}
 	SendWake->Trigger();
 }

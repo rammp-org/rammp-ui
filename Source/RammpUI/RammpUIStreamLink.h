@@ -66,9 +66,10 @@ private:
 	TSharedPtr<FRammpUIStreamCapture, ESPMode::ThreadSafe> Capture;
 	TSharedPtr<FRammpUIStreamInput>						   Input;
 
-	FCriticalSection							   Mutex; // guards the next four
+	FCriticalSection							   Mutex; // guards the next five, and orders a capture's start or stop with a frame's send
 	TSharedPtr<FConnection, ESPMode::ThreadSafe>   Current;
 	TSharedPtr<TArray<uint8>, ESPMode::ThreadSafe> PendingFrame;
+	uint32										   PendingFrameEpoch = 0; // the capture PendingFrame was read back for
 	TOptional<FString>							   PendingInfo;
 	FString										   LastInfo;		   // sent first to each new streamer
 	FEvent*										   SendWake = nullptr; // wakes the sender (an FEvent: needs no lock)
