@@ -102,6 +102,7 @@ namespace RammpUIStreamLink
 	{
 		const TSharedRef<FJsonObject> Info = MakeShared<FJsonObject>();
 		Info->SetNumberField(TEXT("version"), RammpUIStream::Version);
+		Info->SetBoolField(TEXT("touch"), true); // takes "touch" messages (RammpUIStreamProtocol.h)
 		Fill(*Info);
 		FString							Json;
 		const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&Json);
@@ -548,6 +549,15 @@ bool FRammpUIStreamLink::HandleMessage(uint32 Type, const TArray<uint8>& Payload
 		if (Message->TryGetStringField(TEXT("t"), T) && T.Len() == 1)
 		{
 			Input->Pointer(T[0], static_cast<float>(X), static_cast<float>(Y));
+		}
+	}
+	else if (Kind == TEXT("touch"))
+	{
+		FString T;
+		int32	Finger = -1;
+		if (Message->TryGetStringField(TEXT("t"), T) && T.Len() == 1 && Message->TryGetNumberField(TEXT("f"), Finger))
+		{
+			Input->Touch(T[0], Finger, static_cast<float>(X), static_cast<float>(Y));
 		}
 	}
 	else if (Kind == TEXT("wheel"))

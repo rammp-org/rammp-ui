@@ -8,6 +8,7 @@
 #
 #   Scripts/UIStream/test/run.sh                       # x264enc
 #   SOURCE=rammpui Scripts/UIStream/test/run.sh
+#   SOURCE=rammpui FAKEUI_ARGS=--no-touch Scripts/UIStream/test/run.sh   # an older RammpUI, without touches
 #   ENC=openh264enc EXTRA="--scale 0.5 --key k" URL="http://127.0.0.1:8099/?key=k" EXPW=540 EXPH=960 Scripts/UIStream/test/run.sh
 #
 # Needs: xvfb and python3-tk (SOURCE=x), python3-gi, GStreamer (plugins good/bad/ugly, nice), node +
@@ -20,7 +21,7 @@ T=$(mktemp -d)
 if [ "${SOURCE:-x}" = rammpui ]; then
     # RammpUI's link on a port of its own, not 30040: a real RammpUI may be running here.
     LINKPORT=${LINKPORT:-30140}
-    $PY "$HERE/fakeui.py" --port $LINKPORT 1080 1920 > $T/app.log 2>&1 & APP=$!; XV=
+    $PY "$HERE/fakeui.py" --port $LINKPORT ${FAKEUI_ARGS:-} 1080 1920 > $T/app.log 2>&1 & APP=$!; XV=
     for _ in $(seq 50); do grep -q ready $T/app.log && break; kill -0 $APP 2>/dev/null || break; sleep 0.1; done
     grep -q ready $T/app.log || { echo "fakeui.py did not start"; cat $T/app.log; kill $APP 2>/dev/null; exit 2; }
     SRC="--source rammpui --rammpui-port $LINKPORT"

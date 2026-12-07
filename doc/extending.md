@@ -222,8 +222,10 @@ Jetson. It runs:
 - the streamer, with a software encoder;
 - headless Chromium viewers (Playwright).
 
-The viewers check the picture, control (taps, drags, the wheel and two-finger
-scrolls), handover, the `/status` endpoint and stop/start. It needs `python3-gi`,
+The viewers check the picture, control (taps, drags and the wheel; fingers as touches with
+`SOURCE=rammpui`, and as the mouse with two-finger scrolls with `--source x`), handover, the
+`/status` endpoint and stop/start. `SOURCE=rammpui FAKEUI_ARGS=--no-touch` plays an older
+RammpUI, without touches. It needs `python3-gi`,
 the GStreamer plugins, and `node` with `playwright`; `SOURCE=x` also needs `xvfb` and
 `python3-tk`.
 

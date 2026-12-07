@@ -4,6 +4,7 @@
 
 #include "Framework/Application/SlateApplication.h"
 #include "GenericPlatform/GenericApplication.h"
+#include "GenericPlatform/GenericPlatformInputDeviceMapper.h"
 #include "GenericPlatform/ICursor.h"
 #include "HAL/PlatformTime.h"
 #include "HAL/PlatformApplicationMisc.h"
@@ -62,6 +63,14 @@ namespace RammpUIStreamInput
 		}
 		const TArray<TSharedRef<SWidget>> Captors = User->GetCaptorWidgets();
 		return FString::Printf(TEXT("; captured by %s, which gets it"), Captors.Num() ? *Captors.Last()->GetTypeAsString() : TEXT("?"));
+	}
+
+	/** The user and device a touchscreen's touches come from: controller 0's, as the Linux application
+	 *  sends its touchscreen's (FLinuxApplication: OnTouchStarted(..., 0)), so a remote finger is the
+	 *  same Slate user's as a finger on the device. */
+	static void TouchSource(FPlatformUserId& User, FInputDeviceId& Device)
+	{
+		IPlatformInputDeviceMapper::Get().RemapControllerIdToPlatformUserAndDevice(0, User, Device);
 	}
 
 	/** The wrapper is taken off this long after the last remote event, once no button is held. */
@@ -153,6 +162,19 @@ void FRammpUIStreamInput::Pointer(TCHAR Kind, float X, float Y)
 	Enqueue({ K, FVector2D(FMath::Clamp(X, 0.f, 1.f), FMath::Clamp(Y, 0.f, 1.f)), 0 });
 }
 
+void FRammpUIStreamInput::Touch(TCHAR Kind, int32 Finger, float X, float Y)
+{
+	if (Finger < 0 || Finger >= RammpUIStream::MaxTouches || (Kind != TEXT('d') && Kind != TEXT('m') && Kind != TEXT('u')))
+	{
+		return; // a sixth finger, or a broken client's
+	}
+	const EKind K = Kind == TEXT('d') ? EKind::TouchDown : Kind == TEXT('u') ? EKind::TouchUp
+																			 : EKind::TouchMove;
+	FEvent		Event{ K, FVector2D(FMath::Clamp(X, 0.f, 1.f), FMath::Clamp(Y, 0.f, 1.f)), 0 };
+	Event.Finger = Finger;
+	Enqueue(Event);
+}
+
 void FRammpUIStreamInput::Wheel(int32 Steps, float X, float Y)
 {
 	if (Steps != 0)
@@ -191,12 +213,25 @@ void FRammpUIStreamInput::Enqueue(const FEvent& Event)
 		Queue.Last() = Event;
 		return;
 	}
+	// The same for a finger, among the other fingers' moves since the last press or lift: two fingers
+	// moving together interleave, and each one's latest position is all that matters.
+	if (Event.Kind == EKind::TouchMove)
+	{
+		for (int32 Index = Queue.Num() - 1; Index >= 0 && IsMove(Queue[Index].Kind); --Index)
+		{
+			if (Queue[Index].Kind == EKind::TouchMove && Queue[Index].Finger == Event.Finger)
+			{
+				Queue[Index].Pos = Event.Pos;
+				return;
+			}
+		}
+	}
 	if (Queue.Num() >= MaxQueuedEvents)
 	{
 		// A flood (the game thread stalled): moves and wheel steps go first, being stale by now. A
 		// release is always kept -- dropped, a press would stay held, and the remote cursor with it.
-		Queue.RemoveAll([](const FEvent& Queued) { return Queued.Kind == EKind::Move || Queued.Kind == EKind::Wheel; });
-		const bool bTerminal = Event.Kind == EKind::Up || Event.Kind == EKind::Release;
+		Queue.RemoveAll([](const FEvent& Queued) { return IsMove(Queued.Kind); });
+		const bool bTerminal = Event.Kind == EKind::Up || Event.Kind == EKind::Release || Event.Kind == EKind::TouchUp;
 		if ((Queue.Num() >= MaxQueuedEvents && !bTerminal) || Queue.Num() >= 2 * MaxQueuedEvents)
 		{
 			return; // (twice the bound even for releases: past that it is a client sending nothing else)
@@ -300,12 +335,12 @@ void FRammpUIStreamInput::Tick(const TSharedPtr<SWindow>& Window)
 	uint32		   TakenAt = 0;
 	{
 		FScopeLock ScopeLock(&Lock);
-		// Up to and including the first press or release: the next one waits for the next frame.
+		// Up to and including the first press or release (a finger's too): the next one waits for the
+		// next frame.
 		int32 Take = 0;
 		while (Take < Queue.Num())
 		{
-			const EKind Kind = Queue[Take++].Kind;
-			if (Kind == EKind::Down || Kind == EKind::Up || Kind == EKind::Release)
+			if (IsPressOrLift(Queue[Take++].Kind))
 			{
 				break;
 			}
@@ -349,6 +384,51 @@ void FRammpUIStreamInput::Tick(const TSharedPtr<SWindow>& Window)
 				Slate.OnMouseUp(EMouseButtons::Left, Wrapper->Cursor->GetPosition());
 			}
 			bButtonDown = false;
+			LiftAllFingers();
+			continue;
+		}
+		if (Event.Kind == EKind::TouchDown || Event.Kind == EKind::TouchMove || Event.Kind == EKind::TouchUp)
+		{
+			// A finger: through Slate's touch entry points, as the device's own touchscreen delivers them
+			// (no remote cursor: a touch carries its own position). Index Finger is the touch's, as the
+			// screen's first finger is 0, so what follows one finger on the device follows this one.
+			if (Event.Kind == EKind::TouchDown && !ReadyToPress(*Window, Now))
+			{
+				Requeue(Events.GetData() + Index, Events.Num() - Index, TakenAt);
+				return;
+			}
+			const FVector2D		  Screen = ToScreen(*Window, Event.Pos);
+			TOptional<FVector2D>& At = Fingers[Event.Finger];
+			FPlatformUserId		  User;
+			FInputDeviceId		  Device;
+			TouchSource(User, Device);
+			switch (Event.Kind)
+			{
+				case EKind::TouchDown:
+					if (!At.IsSet())
+					{
+						Slate.OnTouchStarted(Native, Screen, 1.0f, Event.Finger, User, Device);
+						At = Screen;
+						UE_LOG(LogRammpUIStreamInput, Verbose, TEXT("finger %d down at %s, under it %s"), Event.Finger, *Screen.ToString(),
+							UE_LOG_ACTIVE(LogRammpUIStreamInput, Verbose) ? *DescribeUnder(Screen) : TEXT(""));
+					}
+					break;
+				case EKind::TouchMove:
+					if (At.IsSet() && !At->Equals(Screen))
+					{
+						Slate.OnTouchMoved(Screen, 1.0f, Event.Finger, User, Device);
+						At = Screen;
+					}
+					break;
+				default: // up
+					if (At.IsSet())
+					{
+						Slate.OnTouchEnded(Screen, Event.Finger, User, Device);
+						At.Reset();
+						UE_LOG(LogRammpUIStreamInput, Verbose, TEXT("finger %d up at %s"), Event.Finger, *Screen.ToString());
+					}
+					break;
+			}
 			continue;
 		}
 		Wrap(Window);
@@ -416,6 +496,25 @@ void FRammpUIStreamInput::Shutdown()
 		FSlateApplication::Get().OnMouseUp(EMouseButtons::Left, Wrapper->Cursor->GetPosition());
 	}
 	bButtonDown = false;
+	LiftAllFingers();
 	Unwrap();
 	Wrapper.Reset();
+}
+
+void FRammpUIStreamInput::LiftAllFingers()
+{
+	for (int32 Finger = 0; Finger < RammpUIStream::MaxTouches; ++Finger)
+	{
+		if (Fingers[Finger].IsSet())
+		{
+			if (FSlateApplication::IsInitialized())
+			{
+				FPlatformUserId User;
+				FInputDeviceId	Device;
+				TouchSource(User, Device);
+				FSlateApplication::Get().OnTouchEnded(Fingers[Finger].GetValue(), Finger, User, Device);
+			}
+			Fingers[Finger].Reset();
+		}
+	}
 }

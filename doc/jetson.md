@@ -147,10 +147,14 @@ So on the Jetson the UI is streamed from outside the engine, by `rammpui-stream.
   on the same network. The picture fits the window, and ⛶ goes full screen.
 - **Control:**
   - **Control** in the page lets that viewer drive the UI. RammpUI applies its input
-    through the UI as a mouse, without moving the real pointer:
-    - a tap is a click and a drag a drag;
-    - a mouse wheel, a trackpad's scroll or a two-finger drag scrolls;
-    - pinch isn't sent.
+    through the UI, without moving the real pointer:
+    - **On a phone or tablet,** fingers are applied as touches, as the Jetson's own
+      touchscreen's are. A tap taps, one finger dragging a list scrolls it, and a drag
+      on the 3D view orbits it. Two fingers pinch, and up to five are sent.
+    - **With a mouse,** a click clicks and a drag drags. A mouse wheel or a trackpad's
+      scroll scrolls; a trackpad's pinch isn't sent.
+    - **The `--source x` streamer** (a mouse only, through XTest) gets a finger as the
+      mouse. There, a two-finger drag scrolls.
   - One viewer has control at a time. Taking it takes it from whoever had it, and they
     are told.
 - **Load:** the capture and encoder run only while someone watches, and stop 5 s

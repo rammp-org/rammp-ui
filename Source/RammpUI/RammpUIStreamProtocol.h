@@ -18,9 +18,10 @@
  *   magic "RUIS" (4 bytes) | type (uint32) | payload length (uint32) | payload
  *
  * RammpUI -> streamer
- *   1 INFO   JSON: {"version": 1, "width": W, "height": H, "capturing": bool}. Sent first on connect,
+ *   1 INFO   JSON: {"version": 1, "width": W, "height": H, "capturing": bool, "touch": true}. Sent first on connect,
  *            and whenever the size or the capture state changes. W x H is the game window's back
  *            buffer as last presented (the size its frames are), or its viewport's until there is one.
+ *            "touch": this RammpUI takes "touch" messages (below); one without it (older) does not.
  *            A streamer refused: {"version": 1, "error": "..."}, then the connection is closed.
  *   2 FRAME  A 32-byte frame header -- width, height, stride (bytes a row), format (1 = BGRA8, B G R A
  *            in memory), all uint32; sequence, then capture time in microseconds (monotonic), both
@@ -35,9 +36,15 @@
  *              {"type": "pointer", "t": "d"|"m"|"u", "x": 0.5, "y": 0.5}
  *                                                  the left button down, a move, the button up, at x, y
  *                                                  in 0..1 of the window (as of the frames streamed)
+ *              {"type": "touch", "t": "d"|"m"|"u", "f": 0, "x": .., "y": ..}
+ *                                                  finger f (0..MaxTouches-1) down, moving, up: a
+ *                                                  viewer's touchscreen, applied as touches (a drag
+ *                                                  scrolls a list, two fingers pinch), as RammpUI's own
+ *                                                  touchscreen's are
  *              {"type": "wheel", "n": 3, "x": .., "y": ..}
  *                                                  n wheel clicks at x, y: positive scrolls down
- *              {"type": "release"}                 let go of a held button (the controller left)
+ *              {"type": "release"}                 let go of a held button and lift every finger
+ *                                                  (the controller left)
  *              {"type": "ping"}                    nothing but that the streamer is alive: sent every
  *                                                  PingSeconds; one silent for SilentStreamerSeconds is
  *                                                  dropped, so a hung streamer cannot hold the link
@@ -51,6 +58,8 @@ namespace RammpUIStream
 	constexpr int32	 HeaderSize = 12;
 	constexpr int32	 FrameHeaderSize = 32;
 	constexpr int32	 DefaultPort = 30040;
+	/** Fingers a viewer can have down at once ("f" 0..MaxTouches-1); more are ignored. */
+	constexpr int32 MaxTouches = 5;
 	/** The largest JSON message accepted from the streamer: anything bigger is a broken client. */
 	constexpr uint32 MaxJsonBytes = 64 * 1024;
 	/** How often a streamer pings, and how long RammpUI lets one be silent before dropping it. */

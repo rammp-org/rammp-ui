@@ -67,6 +67,7 @@ function connect() {
     const msg = JSON.parse(e.data);
     if (msg.type === "hello") {
       controlAllowed = msg.control_allowed;
+      fingerTouch = !!msg.touch;
       controlBtn.disabled = !controlAllowed;
       controlBtn.title = controlAllowed ? "Let your taps and drags drive the UI" : "This stream is view only";
     } else if (msg.type === "offer") {
@@ -138,15 +139,25 @@ function toPicture(e) {
   const x = (e.clientX - r.left - (r.width - w) / 2) / w, y = (e.clientY - r.top - (r.height - h) / 2) / h;
   return { x, y, inside: x >= 0 && x <= 1 && y >= 0 && y <= 1 };
 }
-// Input. A mouse goes straight through (press, drags, release) and its wheel scrolls. A finger waits
-// TOUCH_WAIT ms before it presses: a second finger landing in that time makes the gesture a
-// two-finger scroll, sent as wheel steps, without a press (which would click what was under the
-// first finger). One finger still taps, drags sliders and orbits the 3D view, as on the device.
+// Input. A mouse goes straight through (press, drags, release) and its wheel scrolls.
+//
+// Fingers, where the streamer takes them (hello's "touch": RammpUI's own frames), go as fingers:
+// RammpUI applies them as touches, as its own touchscreen's, so everything works as on the device --
+// one finger taps, drags a list to scroll it, drags a slider, orbits the 3D view; two pinch.
+//
+// Otherwise (--source x, a mouse only) a finger waits TOUCH_WAIT ms before it presses: a second
+// finger landing in that time makes the gesture a two-finger scroll, sent as wheel steps, without a
+// press (which would click what was under the first finger). One finger still taps, drags sliders
+// and orbits the 3D view.
 const TOUCH_WAIT = 90, TOUCH_SLOP = 6, SCROLL_STEP_PX = 40, WHEEL_STEP = 100;
 const MAX_WHEEL = 20;  // the streamer's limit for one wheel message: bigger scrolls go as several
 // down: the button is held on the robot, by pointer downId (a mouse, or the finger that pressed).
 let down = false, downId = null, pendingMove = null, pendingDown = null, pendingTimer = 0, scroll = null, wheelAcc = 0;
 const touches = new Map();  // pointerId -> {clientX, clientY} of each finger on the picture
+let fingerTouch = false;  // fingers go as fingers (the streamer's hello)
+const MAX_FINGERS = 5;  // the streamer's limit: fingers past it are ignored
+const fingers = new Map();  // pointerId -> {slot: the finger number sent, last: where it was sent, pending: a move for the next frame}
+let fingerFrame = 0;
 function send(t, p) {
   if (channel && channel.readyState === "open") channel.send(JSON.stringify({ t, x: +p.x.toFixed(5), y: +p.y.toFixed(5) }));
 }
@@ -171,11 +182,47 @@ function midpoint() {
 }
 function resetInput() {
   cancelPending(); downId = null; scroll = null; touches.clear(); wheelAcc = 0;
+  fingers.clear(); if (fingerFrame) cancelAnimationFrame(fingerFrame); fingerFrame = 0;
+}
+// Fingers as fingers: "td" / "tm" / "tu" with the finger's number. Moves go once a frame, each
+// finger's latest.
+function sendFinger(t, slot, p) {
+  if (channel && channel.readyState === "open") channel.send(JSON.stringify({ t, f: slot, x: +p.x.toFixed(5), y: +p.y.toFixed(5) }));
+}
+function flushFingers() {
+  fingerFrame = 0;
+  for (const f of fingers.values()) if (f.pending) { sendFinger("tm", f.slot, f.pending); f.last = f.pending; f.pending = null; }
+}
+function fingerDown(e) {
+  const p = toPicture(e);
+  if (!p || !p.inside) return;  // landing on the letterbox: not on the UI
+  const used = new Set([...fingers.values()].map((f) => f.slot));
+  let slot = 0;
+  while (slot < MAX_FINGERS && used.has(slot)) slot++;
+  if (slot === MAX_FINGERS) return;
+  fingers.set(e.pointerId, { slot, last: p, pending: null });
+  video.setPointerCapture(e.pointerId);
+  sendFinger("td", slot, p);
+}
+function fingerMove(e) {
+  const f = fingers.get(e.pointerId), p = f && toPicture(e);
+  if (!p) return;
+  f.pending = p;
+  if (!fingerFrame) fingerFrame = requestAnimationFrame(flushFingers);
+}
+function fingerUp(e) {
+  const f = fingers.get(e.pointerId);
+  if (!f) return;
+  fingers.delete(e.pointerId);
+  // Lifted where it was last seen: a cancelled pointer's own position can be stale.
+  const p = (e.type === "pointerup" && toPicture(e)) || f.pending || f.last;
+  sendFinger("tu", f.slot, p);
 }
 video.addEventListener("pointerdown", (e) => {
   if (!controlling) return;
   if (e.pointerType === "touch") {
     e.preventDefault();
+    if (fingerTouch) { fingerDown(e); return; }
     // Only fingers that take part are tracked: one landing on the picture, as the first of a gesture
     // or as the second within the wait. Others (on the letterbox, a third, any mid-drag or
     // mid-scroll) are ignored, and never become one of the scroll's two.
@@ -202,6 +249,10 @@ video.addEventListener("pointerdown", (e) => {
 });
 video.addEventListener("pointermove", (e) => {
   if (!controlling) return;
+  if (e.pointerType === "touch" && fingerTouch) {
+    if (fingers.has(e.pointerId)) { e.preventDefault(); fingerMove(e); }
+    return;
+  }
   if (e.pointerType === "touch" && touches.has(e.pointerId)) {
     touches.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
     if (scroll) {
@@ -223,6 +274,10 @@ video.addEventListener("pointermove", (e) => {
   pendingMove = p; e.preventDefault();
 });
 const up = (e) => {
+  if (e.pointerType === "touch" && fingerTouch) {
+    if (fingers.has(e.pointerId)) { e.preventDefault(); fingerUp(e); }
+    return;
+  }
   if (e.pointerType === "touch") {
     touches.delete(e.pointerId);
     if (scroll) { if (touches.size < 2) scroll = null; e.preventDefault(); return; }
