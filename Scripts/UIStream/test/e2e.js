@@ -295,8 +295,10 @@ const status = (page) => page.textContent('#status');
   check('and still is while it retries', /could not connect/.test(await g.textContent('#status')), await g.textContent('#status'));
   await blocked.close();
 
-  // Touch, from a phone or tablet: two fingers dragging up scroll down, without a press; one finger
-  // still taps and drags, at the right place.
+  // Touch, from a phone or tablet. Where the streamer takes fingers (hello's "touch": RammpUI's own
+  // frames, RammpUI saying it takes touches), they go as fingers, applied as touches as on the device:
+  // one finger dragging a list scrolls it there. Otherwise (--source x, or an older RammpUI) two
+  // fingers dragging up scroll down, without a press, and one finger taps and drags as the mouse.
   {
     const ctx = await browser.newContext({ hasTouch: true, viewport: { width: 400, height: 720 } });
     const t = await ctx.newPage(); await t.goto(URL);
@@ -306,42 +308,105 @@ const status = (page) => page.textContent('#status');
     const cdp = await ctx.newCDPSession(t);
     const touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y], id) => ({ x, y, id })) });
     const q = await pagePoint(t, 0.5, 0.6), q2 = await pagePoint(t, 0.6, 0.6);
-    before = appLines().length;
-    await touch('touchStart', [[q.px, q.py], [q2.px, q2.py]]);
-    for (let i = 1; i <= 10; i++) { await touch('touchMove', [[q.px, q.py - 20 * i], [q2.px, q2.py - 20 * i]]); await sleep(30); }
-    await touch('touchEnd', []); await sleep(800);
-    let got = appLines().slice(before);
-    check('two fingers dragging up scroll down', got.filter(l => l.startsWith('wheel-down')).length >= 4 && !got.some(l => l.startsWith('wheel-up')), got.join(' | ') || 'nothing');
-    check('without pressing anything', !got.some(l => /^(press|drag|release)/.test(l)), got.join(' | '));
-    before = appLines().length;
     const r = await pagePoint(t, 0.25, 0.75);
-    await touch('touchStart', [[r.px, r.py]]); await sleep(40); await touch('touchEnd', []); await sleep(800);
-    got = appLines().slice(before);
-    const tp = got.find(l => l.startsWith('press'));
-    const [, tx, ty] = tp ? tp.split(' ').map(Number) : [0, -1, -1];
-    check('one finger still taps, at the right place', !!tp && got.some(l => l.startsWith('release')) && Math.abs(tx - 270) <= 3 && Math.abs(ty - 1439) <= 3, got.join(' | ') || 'nothing');
-    before = appLines().length;
-    await touch('touchStart', [[q.px, q.py]]);
-    for (let i = 1; i <= 8; i++) { await touch('touchMove', [[q.px + 10 * i, q.py]]); await sleep(30); }
-    await touch('touchEnd', []); await sleep(800);
-    got = appLines().slice(before);
-    check('and drags', got[0]?.startsWith('press') && got.filter(l => l.startsWith('drag')).length >= 3 && got[got.length - 1]?.startsWith('release') && !got.some(l => l.startsWith('wheel')), `${got.length} events`);
-    // A touch the browser cancels before it pressed (within the wait) clicks nothing.
-    before = appLines().length;
-    await touch('touchStart', [[r.px, r.py]]); await sleep(20); await touch('touchCancel', []); await sleep(800);
-    got = appLines().slice(before);
-    check('a touch cancelled before it pressed clicks nothing', got.length === 0, got.join(' | '));
-    // A finger already down elsewhere on the page (here the status line) makes the finger on the
-    // picture a non-primary pointer: its tap still presses and lets go.
-    const sb = await t.locator('#status').boundingBox();
-    const sp = [sb.x + sb.width / 2, sb.y + sb.height / 2];
-    const g2 = await pagePoint(t, 0.75, 0.3);  // away from the quadrant step 8 samples
-    before = appLines().length;
-    await touch('touchStart', [sp]); await sleep(50);
-    await touch('touchStart', [sp, [g2.px, g2.py]]); await sleep(200);
-    await touch('touchEnd', [sp]); await sleep(100); await touch('touchEnd', []); await sleep(800);
-    got = appLines().slice(before);
-    check('a second finger on the picture taps and lets go', got.some(l => l.startsWith('press')) && got[got.length - 1]?.startsWith('release'), got.join(' | ') || 'nothing');
+    const fingerTouch = await t.evaluate(() => fingerTouch);
+    const asFingers = fingerTouch && !(process.env.FAKEUI_ARGS || '').includes('--no-touch');
+    const expectFingers = (process.env.SOURCE || 'x') === 'rammpui';
+    check(expectFingers ? 'the page sends fingers as fingers to RammpUI' : 'the page keeps fingers as the mouse for the X display', fingerTouch === expectFingers, String(fingerTouch));
+    const at = (l) => l.split(' ').slice(-2).map(Number);  // a log line's pixel x, y
+    if (asFingers) {
+      before = appLines().length;
+      await touch('touchStart', [[q.px, q.py]]);
+      for (let i = 1; i <= 10; i++) { await touch('touchMove', [[q.px, q.py - 20 * i]]); await sleep(30); }
+      await touch('touchEnd', []); await sleep(800);
+      let got = appLines().slice(before);
+      check('one finger dragging is a touch: down, moves, up, as on the device',
+        got[0]?.startsWith('touch-down 0') && got.filter(l => l.startsWith('touch-move 0')).length >= 4 && got[got.length - 1]?.startsWith('touch-up 0')
+        && !got.some(l => /^(press|drag|release|wheel)/.test(l)), got.join(' | ') || 'nothing');
+      const moves = got.filter(l => l.startsWith('touch-move 0')).map(at);
+      check('moving up with the finger', moves.length > 1 && moves[moves.length - 1][1] < moves[0][1] - 100 && Math.abs(moves[0][0] - 540) <= 3, JSON.stringify(moves.slice(0, 2)));
+      before = appLines().length;
+      await touch('touchStart', [[r.px, r.py]]); await sleep(40); await touch('touchEnd', []); await sleep(800);
+      got = appLines().slice(before);
+      const [tx, ty] = got[0] ? at(got[0]) : [-1, -1];
+      check('a tap is a touch down and up, at the right place, at once (no wait)',
+        got.length === 2 && got[0].startsWith('touch-down 0') && got[1].startsWith('touch-up 0') && Math.abs(tx - 270) <= 3 && Math.abs(ty - 1439) <= 3, got.join(' | ') || 'nothing');
+      // Two fingers: two touches, numbered 0 and 1 (a pinch, on the device).
+      before = appLines().length;
+      await touch('touchStart', [[q.px, q.py], [q2.px, q2.py]]);
+      for (let i = 1; i <= 6; i++) { await touch('touchMove', [[q.px - 10 * i, q.py], [q2.px + 10 * i, q2.py]]); await sleep(30); }
+      await touch('touchEnd', []); await sleep(800);
+      got = appLines().slice(before);
+      check('two fingers are two touches, each moving and lifted',
+        [0, 1].every(f => got.some(l => l.startsWith(`touch-down ${f}`)) && got.some(l => l.startsWith(`touch-move ${f}`)) && got.some(l => l.startsWith(`touch-up ${f}`)))
+        && !got.some(l => /^(press|wheel)/.test(l)), got.join(' | ') || 'nothing');
+      // A touch the browser cancels is lifted, never left down.
+      before = appLines().length;
+      await touch('touchStart', [[r.px, r.py]]); await sleep(20); await touch('touchCancel', []); await sleep(800);
+      got = appLines().slice(before);
+      check('a cancelled touch is lifted', got.length === 2 && got[1].startsWith('touch-up 0'), got.join(' | '));
+      // A finger already down elsewhere on the page (here the status line) is not the UI's: the finger
+      // on the picture is the UI's first.
+      const sb = await t.locator('#status').boundingBox();
+      const sp = [sb.x + sb.width / 2, sb.y + sb.height / 2];
+      const g2 = await pagePoint(t, 0.75, 0.3);
+      before = appLines().length;
+      await touch('touchStart', [sp]); await sleep(50);
+      await touch('touchStart', [sp, [g2.px, g2.py]]); await sleep(200);
+      await touch('touchEnd', [sp]); await sleep(100); await touch('touchEnd', []); await sleep(800);
+      got = appLines().slice(before);
+      check('a second finger on the picture is the UI\'s finger 0, and lifts', got[0]?.startsWith('touch-down 0') && got[got.length - 1]?.startsWith('touch-up 0'), got.join(' | ') || 'nothing');
+      // Giving up control with a finger down lifts it.
+      before = appLines().length;
+      await touch('touchStart', [[q.px, q.py]]); await sleep(300);
+      await t.evaluate(() => signal({ type: 'control', want: false }));
+      await sleep(800); await touch('touchEnd', []); await sleep(300);
+      got = appLines().slice(before);
+      check('giving up control with a finger down lifts it', got[0]?.startsWith('touch-down 0') && got[got.length - 1]?.startsWith('touch-up 0'), got.join(' | ') || 'nothing');
+    } else {
+      before = appLines().length;
+      await touch('touchStart', [[q.px, q.py], [q2.px, q2.py]]);
+      for (let i = 1; i <= 10; i++) { await touch('touchMove', [[q.px, q.py - 20 * i], [q2.px, q2.py - 20 * i]]); await sleep(30); }
+      await touch('touchEnd', []); await sleep(800);
+      let got = appLines().slice(before);
+      if (!fingerTouch) {
+        check('two fingers dragging up scroll down', got.filter(l => l.startsWith('wheel-down')).length >= 4 && !got.some(l => l.startsWith('wheel-up')), got.join(' | ') || 'nothing');
+        check('without pressing anything', !got.some(l => /^(press|drag|release)/.test(l)), got.join(' | '));
+      } else {
+        // An older RammpUI: the first finger is the mouse, the second is dropped.
+        check('to an older RammpUI, the first of two fingers is the mouse', got[0]?.startsWith('press') && got[got.length - 1]?.startsWith('release') && !got.some(l => l.startsWith('wheel')), got.join(' | ') || 'nothing');
+      }
+      before = appLines().length;
+      await touch('touchStart', [[r.px, r.py]]); await sleep(40); await touch('touchEnd', []); await sleep(800);
+      got = appLines().slice(before);
+      const tp = got.find(l => l.startsWith('press'));
+      const [, tx, ty] = tp ? tp.split(' ').map(Number) : [0, -1, -1];
+      check('one finger still taps, at the right place', !!tp && got.some(l => l.startsWith('release')) && Math.abs(tx - 270) <= 3 && Math.abs(ty - 1439) <= 3, got.join(' | ') || 'nothing');
+      before = appLines().length;
+      await touch('touchStart', [[q.px, q.py]]);
+      for (let i = 1; i <= 8; i++) { await touch('touchMove', [[q.px + 10 * i, q.py]]); await sleep(30); }
+      await touch('touchEnd', []); await sleep(800);
+      got = appLines().slice(before);
+      check('and drags', got[0]?.startsWith('press') && got.filter(l => l.startsWith('drag')).length >= 3 && got[got.length - 1]?.startsWith('release') && !got.some(l => l.startsWith('wheel')), `${got.length} events`);
+      if (!fingerTouch) {
+        // A touch the browser cancels before it pressed (within the wait) clicks nothing.
+        before = appLines().length;
+        await touch('touchStart', [[r.px, r.py]]); await sleep(20); await touch('touchCancel', []); await sleep(800);
+        got = appLines().slice(before);
+        check('a touch cancelled before it pressed clicks nothing', got.length === 0, got.join(' | '));
+      }
+      // A finger already down elsewhere on the page (here the status line) makes the finger on the
+      // picture a non-primary pointer: its tap still presses and lets go.
+      const sb = await t.locator('#status').boundingBox();
+      const sp = [sb.x + sb.width / 2, sb.y + sb.height / 2];
+      const g2 = await pagePoint(t, 0.75, 0.3);  // away from the quadrant step 8 samples
+      before = appLines().length;
+      await touch('touchStart', [sp]); await sleep(50);
+      await touch('touchStart', [sp, [g2.px, g2.py]]); await sleep(200);
+      await touch('touchEnd', [sp]); await sleep(100); await touch('touchEnd', []); await sleep(800);
+      got = appLines().slice(before);
+      check('a second finger on the picture taps and lets go', got.some(l => l.startsWith('press')) && got[got.length - 1]?.startsWith('release'), got.join(' | ') || 'nothing');
+    }
     await ctx.close();
   }
 

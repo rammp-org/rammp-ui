@@ -99,14 +99,16 @@ check("the protocol's constants are RammpUI's",
       and _cpp("FrameHeaderSize") == rs.LINK_FRAME.size and _cpp("DefaultPort") == rs.LINK_DEFAULT_PORT
       and (_cpp("Info"), _cpp("Frame"), _cpp("Json"), _cpp("Bgra8")) ==
       (rs.LINK_INFO, rs.LINK_FRAME_MSG, rs.LINK_JSON, rs.LINK_BGRA8))
+check("and so is the most fingers at once", _cpp("MaxTouches") == rs.RammpUILink.MAX_TOUCHES)
 
 
 class FakeRammpUI:
     """Serves RammpUI's end of the link (Source/RammpUI/RammpUIStreamProtocol.h) on a free port:
     sends INFO and frames when told to, keeps every JSON message the streamer sends."""
 
-    def __init__(self, info=(1080, 1920)):
+    def __init__(self, info=(1080, 1920), touch=True):
         self.auto_info = info  # what RammpUI sends a streamer first (None: nothing, for a refusal)
+        self.touch = touch  # its INFO says it takes touches (an older RammpUI's does not)
         self.server = socket.create_server(("127.0.0.1", 0))
         self.port = self.server.getsockname()[1]
         self.received = []
@@ -156,7 +158,10 @@ class FakeRammpUI:
         self.conn.sendall(rs.LINK_HEADER.pack(rs.LINK_MAGIC, kind, len(payload)) + payload)
 
     def info(self, w, h):
-        self.send(rs.LINK_INFO, json.dumps({"version": 1, "width": w, "height": h, "capturing": False}).encode())
+        info = {"version": 1, "width": w, "height": h, "capturing": False}
+        if self.touch:
+            info["touch"] = True
+        self.send(rs.LINK_INFO, json.dumps(info).encode())
 
     def frame(self, w, h, fill):
         self.send(rs.LINK_FRAME_MSG, rs.LINK_FRAME.pack(w, h, w * 4, rs.LINK_BGRA8, 7, 123) + bytes([fill]) * (w * h * 4))
@@ -236,6 +241,38 @@ check("the pointer goes to RammpUI as it came, clamped to the window",
           {"type": "pointer", "t": "u", "x": 0.5, "y": 0.5}, {"type": "wheel", "n": 20, "x": 0.1, "y": 0.2},
           {"type": "pointer", "t": "d", "x": 0.5, "y": 0.5}, {"type": "release"}])
 
+# Fingers: as touches, each with its number, to a RammpUI that takes them; a release lifts them all.
+before = len(ui.received)
+link.touch("d", 0, 0.2, 0.3, None)
+link.touch("d", 1, 0.6, 1.4, None)
+link.touch("m", 0, 0.25, 0.35, None)
+link.touch("u", 1, 0.6, 0.9, None)
+link.touch("d", 5, 0.5, 0.5, None)  # a sixth finger: ignored
+link.touch("m", 0, float("nan"), 0.5, None)  # dropped
+link.release()
+check("fingers go to RammpUI as touches, numbered and clamped; a release lifts the rest",
+      wait_for(lambda: len(ui.received) >= before + 5) and ui.received[before:] == [
+          {"type": "touch", "t": "d", "f": 0, "x": 0.2, "y": 0.3}, {"type": "touch", "t": "d", "f": 1, "x": 0.6, "y": 1.0},
+          {"type": "touch", "t": "m", "f": 0, "x": 0.25, "y": 0.35}, {"type": "touch", "t": "u", "f": 1, "x": 0.6, "y": 0.9},
+          {"type": "release"}], str(ui.received[before:]))
+check("and the link knows none is down after it", link.fingers == set())
+
+# An older RammpUI, whose INFO does not say "touch": the first finger is its mouse, the rest ignored.
+ui.touch = False
+ui.info(270, 480)
+check("an INFO without touch is noticed", wait_for(lambda: not link.ui_touch))
+before = len(ui.received)
+link.touch("d", 0, 0.5, 0.5, None)
+link.touch("d", 1, 0.7, 0.7, None)
+link.touch("u", 0, 0.5, 0.6, None)
+link.touch("u", 1, 0.7, 0.7, None)
+check("then the first finger goes as the mouse, and the others not at all",
+      wait_for(lambda: len(ui.received) >= before + 2) and ui.received[before:] == [
+          {"type": "pointer", "t": "d", "x": 0.5, "y": 0.5}, {"type": "pointer", "t": "u", "x": 0.5, "y": 0.6}], str(ui.received[before:]))
+ui.touch = True
+ui.info(270, 480)
+check("and touches again once RammpUI says it takes them", wait_for(lambda: link.ui_touch))
+
 ui.drop()
 check("RammpUI gone: the link notices", wait_for(lambda: not link.connected))
 check("and comes back when RammpUI does", ui.accepted.wait(4) and wait_for(lambda: link.connected))
@@ -296,6 +333,28 @@ pointer_kinds = [m.get("t") for _, m in queued if m.get("t") in ("d", "u")]
 check("4096 presses and releases leave the queue bounded", len(queued) <= rs.LINK_SEND_QUEUE + 1, str(len(queued)))
 check("and never a press without its release", not pointer_kinds or pointer_kinds[-1] == "u", str(pointer_kinds[-3:]))
 ui.reading.set()
+wait_for(lambda: not link._outbox, 5)
+
+# Two fingers with RammpUI not reading: each finger that went down still gets its lift, however full
+# the queue (a finger left down in RammpUI would hold a list or the view until the next release).
+ui.reading.clear()
+link.touch("d", 0, 0.1, 0.1, None)
+link.touch("d", 1, 0.9, 0.9, None)
+for i in range(LOOPS := 4000):
+    link.touch("m", i % 2, (i % 100) / 100, 0.5, None)
+for i in range(600):  # presses of other fingers fill what moves left free
+    link.touch("d" if i % 2 == 0 else "u", 2, 0.5, 0.5, None)
+link.touch("u", 0, 0.1, 0.2, None)
+link.touch("u", 1, 0.9, 0.8, None)
+with link._lock:
+    queued = [m for _, m in link._outbox]
+# (past the bound, only lifts of what went down: at most one for each finger and the button)
+check(f"{LOOPS} finger moves leave the queue bounded", len(queued) <= rs.LINK_SEND_QUEUE + rs.RammpUILink.MAX_TOUCHES + 1, str(len(queued)))
+check("and both fingers' lifts are in it",
+      {"type": "touch", "t": "u", "f": 0, "x": 0.1, "y": 0.2} in queued and {"type": "touch", "t": "u", "f": 1, "x": 0.9, "y": 0.8} in queued)
+ui.reading.set()
+wait_for(lambda: not link._outbox, 5)
+time.sleep(0.3)  # for the stand-in to read the last of them
 
 # An INFO that is not what it should be drops the link (which comes back); the reader lives on.
 for bad in (b"[]", b"not json"):

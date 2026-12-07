@@ -19,10 +19,11 @@ and GStreamer's Python bindings.
 
 Control is optional, and per viewer: a viewer switches it on in the page, if the server allows it
 (--control, the default; --no-control for view only), and becomes the one controller -- taking over
-from whoever had it, who is told. The controller's pointer (touch or mouse) goes back over a WebRTC
-data channel and is applied as a mouse -- a tap is a click, a drag a drag -- by RammpUI itself
-through its UI (--source rammpui: the real pointer never moves), or on the X display with XTest
-(--source x). Nobody else's input is applied.
+from whoever had it, who is told. The controller's pointer goes back over a WebRTC data channel and
+is applied by RammpUI itself through its UI (--source rammpui: the real pointer never moves) -- a
+mouse as a mouse, and a phone's or tablet's fingers as touches, as RammpUI's own touchscreen's are
+(one finger drags a list to scroll it, two pinch) -- or on the X display with XTest (--source x),
+as a mouse, where the page makes two fingers a wheel scroll. Nobody else's input is applied.
 
 Run on the Jetson next to RammpUI with rammpui-stream.sh (for --source x it also sets DISPLAY /
 XAUTHORITY; the rammp-ui doc/jetson.md has the setup: Streaming the UI to other devices), then open
@@ -121,6 +122,14 @@ class XDisplay:
             self.button_down = False
         self._x11.XFlush(self._dpy)
 
+    # XTest has no touches: the page sends fingers only to a source that takes them (hello's "touch").
+    touch_input = False
+
+    def touch(self, kind: str, finger: int, x: float, y: float, region: tuple[int, int, int, int]):
+        """A finger, from a page that sent one anyway: the first finger as the mouse, the rest ignored."""
+        if finger == 0:
+            self.pointer(kind, x, y, region)
+
     MAX_WHEEL_STEPS = 20  # in one message: a burst bigger than this is a bad client, not a scroll
 
     def wheel(self, steps: int, x: float, y: float, region: tuple[int, int, int, int]):
@@ -180,8 +189,8 @@ LINK_SEND_QUEUE = 256                    # messages waiting for RammpUI to read 
 class RammpUILink:
     """RammpUI's frames and input, over the link its RammpUIStreamLink serves on 127.0.0.1
     (Source/RammpUI/RammpUIStreamProtocol.h). RammpUI reads back the frames it presents -- with a window
-    or without one (-RenderOffScreen) -- and applies the pointer through its own UI, as a mouse, so no X
-    display is needed and the real pointer never moves.
+    or without one (-RenderOffScreen) -- and applies the pointer through its own UI (a mouse as a mouse,
+    fingers as touches), so no X display is needed and the real pointer never moves.
 
     Threads: one reads the link and keeps it up, waiting while RammpUI is not running (yet, or again);
     another writes to it, from a bounded queue, so a RammpUI that stops reading blocks only that thread
@@ -191,8 +200,12 @@ class RammpUILink:
     if someone is still watching."""
 
     MAX_WHEEL_STEPS = 20
+    MAX_TOUCHES = 5  # fingers down at once (RammpUIStreamProtocol.h's MaxTouches); more are ignored
     PING_SECONDS = 5.0  # RammpUI drops a streamer it has not heard from in 15 s (RammpUIStreamProtocol.h)
     can_inject = True  # while the link is down the pointer is dropped: RammpUI is not there to take it
+    # The page sends fingers as fingers (hello's "touch"): as touches to a RammpUI whose INFO says it
+    # takes them, else the first finger as the mouse (an older RammpUI).
+    touch_input = True
 
     def __init__(self, port: int = LINK_DEFAULT_PORT, size: tuple[int, int] = (1080, 1920)):
         self.port = port
@@ -200,13 +213,15 @@ class RammpUILink:
         self._size = size  # (width, height): one value, so a reader never sees half of a change
         self.connected = False
         self.button_down = False
+        self.fingers = set()  # fingers down, sent as touches
+        self.ui_touch = False  # RammpUI takes touches: its INFO says "touch"
         self._lock = threading.Lock()  # guards the socket, its generation, the send queue and _fps
         self._wake = threading.Condition(self._lock)
         self._sock = None
         self._generation = 0  # one per connection: a message goes only to the connection it was queued for
         self._outbox = collections.deque()  # (generation, message)
         self._fps = 0  # frames wanted at this rate; 0: none
-        self._held = False  # a press has been queued without its release (for the queue's bound)
+        self._held = set()  # what has been pressed without its release queued: "pointer", or a finger (for the queue's bound)
         self._next_caps = None  # the size gst_source wrote into the next appsrc's caps
         self._feed = None  # (appsrc, the size its caps say): one value, so a rebuild never mixes them
         self.on_resize = None  # called (width, height), on the link thread, when frames change size
@@ -285,6 +300,24 @@ class RammpUILink:
             self.button_down = False
         self._post({"type": "pointer", "t": kind, "x": min(max(x, 0.0), 1.0), "y": min(max(y, 0.0), 1.0)})
 
+    def touch(self, kind: str, finger: int, x: float, y: float, region):
+        """Finger `finger` (0..MAX_TOUCHES-1) down ('d'), moved ('m') or lifted ('u') at x, y (0..1 of the
+        stream): a touch in RammpUI, as its own touchscreen's. An older RammpUI, without touches, gets the
+        first finger as the mouse."""
+        if kind not in ("d", "m", "u") or not (math.isfinite(x) and math.isfinite(y)):
+            return
+        if not isinstance(finger, int) or not 0 <= finger < self.MAX_TOUCHES:
+            return
+        if not self.ui_touch:
+            if finger == 0:
+                self.pointer(kind, x, y, region)
+            return
+        if kind == "d":
+            self.fingers.add(finger)
+        elif kind == "u":
+            self.fingers.discard(finger)
+        self._post({"type": "touch", "t": kind, "f": finger, "x": min(max(x, 0.0), 1.0), "y": min(max(y, 0.0), 1.0)})
+
     def wheel(self, steps: int, x: float, y: float, region):
         """Scroll at x, y: positive steps scroll down (the content moves up), as XDisplay.wheel."""
         if not (math.isfinite(x) and math.isfinite(y)):
@@ -294,9 +327,10 @@ class RammpUILink:
             self._post({"type": "wheel", "n": steps, "x": min(max(x, 0.0), 1.0), "y": min(max(y, 0.0), 1.0)})
 
     def release(self):
-        if self.button_down:
-            self._post({"type": "release"})
+        if self.button_down or self.fingers:
+            self._post({"type": "release"})  # lets go of the button and lifts every finger
             self.button_down = False
+            self.fingers.clear()
 
     def close(self):
         self.release()
@@ -314,12 +348,21 @@ class RammpUILink:
 
     @staticmethod
     def _ends_press(msg: dict) -> bool:
-        return msg["type"] == "release" or (msg["type"] == "pointer" and msg["t"] == "u")
+        return msg["type"] == "release" or (msg["type"] in ("pointer", "touch") and msg["t"] == "u")
+
+    @staticmethod
+    def _press_key(msg: dict):
+        """What a press or its release is of: the mouse button, or a finger."""
+        return "pointer" if msg["type"] == "pointer" else ("touch", msg["f"])
+
+    def _releases_held(self, msg: dict) -> bool:
+        """A release, or a lift, of something whose press went into the queue."""
+        return bool(self._held) if msg["type"] == "release" else self._press_key(msg) in self._held
 
     @staticmethod
     def _droppable(msg: dict) -> bool:
         """A move or a wheel step: superseded by the next. Presses, releases and capture commands are not."""
-        return msg["type"] == "wheel" or (msg["type"] == "pointer" and msg["t"] == "m")
+        return msg["type"] == "wheel" or (msg["type"] in ("pointer", "touch") and msg["t"] == "m")
 
     def _post(self, msg: dict):
         with self._lock:
@@ -342,12 +385,14 @@ class RammpUILink:
             kept = [item for item in self._outbox if not self._droppable(item[1])]
             self._outbox.clear()
             self._outbox.extend(kept)
-            if len(self._outbox) >= LINK_SEND_QUEUE and not (self._ends_press(msg) and self._held):
+            if len(self._outbox) >= LINK_SEND_QUEUE and not (self._ends_press(msg) and self._releases_held(msg)):
                 return
-        if kind == "pointer" and msg["t"] == "d":
-            self._held = True
+        if kind in ("pointer", "touch") and msg["t"] == "d":
+            self._held.add(self._press_key(msg))
+        elif kind == "release":
+            self._held.clear()
         elif self._ends_press(msg):
-            self._held = False
+            self._held.discard(self._press_key(msg))
         self._outbox.append((self._generation, msg))
         self._wake.notify()
 
@@ -411,9 +456,10 @@ class RammpUILink:
             with self._lock:
                 self._sock = None
                 self._outbox.clear()
-                self._held = False
+                self._held.clear()
             self.connected = False
             self.button_down = False
+            self.fingers.clear()
             try:
                 # Both ways first: a close alone does not wake a sendall the sender thread is blocked in.
                 sock.shutdown(socket.SHUT_RDWR)
@@ -493,6 +539,11 @@ class RammpUILink:
                     if 0 < w <= LINK_MAX_SIDE and 0 < h <= LINK_MAX_SIDE and (w, h) != self._size:
                         log.info("RammpUI's window is %dx%d", w, h)
                         self._size = (w, h)
+                    touch = info.get("touch") is True
+                    if touch != self.ui_touch:
+                        self.ui_touch = touch
+                        if not touch:
+                            log.info("this RammpUI takes no touches: a viewer's first finger is its mouse")
                     if not accepted:
                         accepted = True
                         self._accepted(sock)
@@ -897,6 +948,10 @@ class Streamer:
             ev = json.loads(text)
             if ev["t"] == "w":
                 self.screen.wheel(int(ev["n"]), float(ev["x"]), float(ev["y"]), self.region)
+            elif ev["t"] in ("td", "tm", "tu"):
+                f = ev["f"]
+                if isinstance(f, int) and not isinstance(f, bool):
+                    self.screen.touch(ev["t"][1], f, float(ev["x"]), float(ev["y"]), self.region)
             else:
                 self.screen.pointer(ev["t"], float(ev["x"]), float(ev["y"]), self.region)
         except (ValueError, KeyError, TypeError, OverflowError) as exc:
@@ -1271,7 +1326,7 @@ class Server:
         timer = loop.call_later(self.args.connect_timeout, give_up)
         hello_w, hello_h = s.planned_size()
         send({"type": "hello", "id": vid, "control_allowed": bool(self.args.control and s.screen.can_inject),
-              "width": hello_w, "height": hello_h})
+              "width": hello_w, "height": hello_h, "touch": bool(s.screen.touch_input)})
         s.add_viewer(viewer)
         s.broadcast_viewers()
         try:

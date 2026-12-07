@@ -1,9 +1,11 @@
 """A stand-in for RammpUI on its stream link (Source/RammpUI/RammpUIStreamProtocol.h), for run.sh with
 SOURCE=rammpui: no UE and no X display. It looks and logs as testapp.py does -- four coloured
 quadrants, a white marker where the pointer goes down, and every press / drag / release / wheel step
-with its pixel position -- so e2e.js checks either the same way.
+with its pixel position -- so e2e.js checks either the same way. It takes fingers as RammpUI does
+(its INFO says "touch"), and logs them as "touch-down F X Y" / "touch-move" / "touch-up"; --no-touch
+plays an older RammpUI, without.
 
-    fakeui.py [--port 30040] WIDTH HEIGHT
+    fakeui.py [--port 30040] [--no-touch] WIDTH HEIGHT
 """
 import argparse
 import json
@@ -24,6 +26,7 @@ HEADER, FRAME = LINK_HEADER, LINK_FRAME
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--port", type=int, default=30040)
+    p.add_argument("--no-touch", action="store_true", help="an older RammpUI: no touches")
     p.add_argument("width", type=int)
     p.add_argument("height", type=int)
     a = p.parse_args()
@@ -37,7 +40,7 @@ def main():
     top = bgra("#d00000") * (W // 2) + bgra("#00b000") * (W - W // 2)
     bottom = bgra("#0000d0") * (W // 2) + bgra("#e0e000") * (W - W // 2)
     base = top * (H // 2) + bottom * (H - H // 2)
-    state = {"mark": None, "down": False, "pos": (0, 0), "fps": 0}
+    state = {"mark": None, "down": False, "pos": (0, 0), "fps": 0, "fingers": {}}
     lock = threading.Lock()
 
     def frame():
@@ -52,8 +55,8 @@ def main():
                 buf[(y * W + x0) * 4:(y * W + x1) * 4] = white
         return bytes(buf)
 
-    def log(kind, x, y):
-        print(f"{kind} {x} {y}", flush=True)
+    def log(kind, x, y, finger=None):
+        print(f"{kind} {x} {y}" if finger is None else f"{kind} {finger} {x} {y}", flush=True)
 
     def px(m):
         return (int(round(min(max(float(m["x"]), 0.0), 1.0) * (W - 1))),
@@ -84,9 +87,28 @@ def main():
             n = int(m.get("n", 0))
             for _ in range(abs(n)):
                 log("wheel-down" if n > 0 else "wheel-up", x, y)
-        elif kind == "release" and state["down"]:
-            state["down"] = False
-            log("release", *state["pos"])
+        elif kind == "touch" and not a.no_touch:
+            x, y = px(m)
+            f, t = m.get("f"), m.get("t")
+            fingers = state["fingers"]
+            if t == "d" and f not in fingers:
+                fingers[f] = (x, y)
+                with lock:
+                    state["mark"] = (x, y)
+                log("touch-down", x, y, f)
+            elif t == "m" and f in fingers:
+                fingers[f] = (x, y)
+                log("touch-move", x, y, f)
+            elif t == "u" and f in fingers:
+                del fingers[f]
+                log("touch-up", x, y, f)
+        elif kind == "release":
+            if state["down"]:
+                state["down"] = False
+                log("release", *state["pos"])
+            for f, (x, y) in sorted(state["fingers"].items()):
+                log("touch-up", x, y, f)
+            state["fingers"].clear()
 
     server = socket.create_server(("127.0.0.1", a.port), reuse_port=False)
     print("ready", flush=True)
@@ -115,7 +137,10 @@ def main():
                 seq += 1
                 time.sleep(1.0 / fps)
 
-        send(LINK_INFO, json.dumps({"version": 1, "width": W, "height": H, "capturing": False}).encode())
+        info = {"version": 1, "width": W, "height": H, "capturing": False}
+        if not a.no_touch:
+            info["touch"] = True
+        send(LINK_INFO, json.dumps(info).encode())
         threading.Thread(target=frames, daemon=True).start()
         buf = b""
         while True:
