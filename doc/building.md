@@ -2,6 +2,7 @@
 
 This page covers:
 - [setting up](#prerequisites) and [cloning](#getting-the-code);
+- [the RTPS library](#the-rtps-library), the one part Unreal doesn't build;
 - [building and running in the editor](#building-and-running-in-the-editor);
 - [packaging](#packaging) for Windows and the Jetson (Linux arm64);
 - [the version](#the-version) a build reports;
@@ -18,7 +19,9 @@ Running a package on the Jetson, and streaming its screen, is in [Jetson](jetson
   Unreal Engine › Library › 5.8 › Options › Target Platforms) and the matching
   [cross-compile toolchain](https://dev.epicgames.com/documentation/en-us/unreal-engine/linux-development-requirements-for-unreal-engine).
   Jetson packages are built on Windows; nothing is compiled on the Jetson.
-- **Visual Studio 2022**, with *Game development with C++* (or Rider).
+- **Visual Studio 2022**, with *Game development with C++* (or Rider). On macOS,
+  Xcode 15.2 or later instead.
+- **CMake 3.24 or later and Ninja** (or make), for [the RTPS library](#the-rtps-library).
 - **Git**, with access to GitHub over SSH: the submodules' URLs are `git@github.com:…`
   (see [Getting the code](#getting-the-code) for HTTPS).
 - **PowerShell 5.1 or later** for the packaging scripts. It comes with Windows.
@@ -53,6 +56,42 @@ plugin commit is the usual cause of compile errors after a pull.
 | `Plugins/RammsControl` | [rammp-org/ramms-control](https://github.com/rammp-org/ramms-control) |
 | `Plugins/RammsAssets` | [rammp-org/ramms-assets](https://github.com/rammp-org/ramms-assets) |
 | `Plugins/CameraCapture` | [finger563/unreal-camera-capture](https://github.com/finger563/unreal-camera-capture) |
+| `Plugins/RammsRtps` | [rammp-org/ramms-rtps](https://github.com/rammp-org/ramms-rtps) |
+
+## The RTPS library
+
+RammsRtps, the plugin that joins the robots' RTPS (DDS) network, links a native library
+that UBT doesn't build. Build it once after cloning, before the first Unreal build, for
+each platform you build or package for:
+
+```powershell
+.\Plugins\RammsRtps\ThirdParty\build.ps1                       # Win64: the editor and Windows packages
+.\Plugins\RammsRtps\ThirdParty\build.ps1 -Platform LinuxArm64  # Jetson packages (needs the cross-compile toolchain)
+```
+
+On macOS:
+
+```bash
+Plugins/RammsRtps/ThirdParty/build.sh
+```
+
+- **What it does:** fetches the pinned espp and rammp-rtps sources into
+  `Plugins/RammsRtps/ThirdParty/src`, and installs the library into
+  `Plugins/RammsRtps/ThirdParty/install/<Platform>`. The first run takes a few minutes.
+- **When to run it again:** after a pull that changes
+  `Plugins/RammsRtps/ThirdParty/versions.txt` or `ThirdParty/ramms_rtps_native/`. The
+  Unreal build then stops with `RammsRtps: the native install is stale (…)`.
+- **Without it,** the build still succeeds but leaves RTPS out (`RammsRtps: no native
+  install for …` in the build output). RammpUI doesn't join RTPS yet, so for now it
+  runs the same either way.
+- **After building it,** rebuild the editor and restart it. A module built before the
+  library has RTPS compiled out.
+- **To check it** without Unreal, run
+  `Plugins/RammsRtps/ThirdParty/install/<Platform>/bin/ramms_rtps_selftest`, which
+  prints `PASS`. In the editor, `Automation RunTests Ramms.Rtps` runs the plugin's tests.
+
+The [RammsRtps README](https://github.com/rammp-org/ramms-rtps#setup) has the details:
+toolchains, `-EngineDir`, and building on Linux.
 
 ## Building and running in the editor
 
@@ -63,6 +102,13 @@ pulling, with the editor closed):
 ```powershell
 & "C:\Program Files\Epic Games\UE_5.8\Engine\Build\BatchFiles\Build.bat" `
     RammpUIEditor Win64 Development -Project="$PWD\RammpUI.uproject" -WaitMutex
+```
+
+On macOS:
+
+```bash
+"/Users/Shared/Epic Games/UE_5.8/Engine/Build/BatchFiles/Mac/Build.sh" \
+    RammpUIEditor Mac Development -Project="$PWD/RammpUI.uproject" -WaitMutex
 ```
 
 For an IDE, right-click `RammpUI.uproject` › *Generate Visual Studio project files*.
@@ -80,8 +126,9 @@ with `ramms-ui-bridge-test`.
 
 ## Packaging
 
-Both scripts run `RunUAT BuildCookRun` (build, cook, stage, pak, archive) for one
-configuration:
+Build [the RTPS library](#the-rtps-library) for the platform first; the scripts
+don't. Both scripts run `RunUAT BuildCookRun` (build, cook, stage, pak, archive) for
+one configuration:
 - **Development** keeps the console and the test commands (`ramms.UI.Tap`,
   `ramms.UI.TouchDrag`, …). Use it while testing.
 - **Shipping** is optimized and has no console. Use it on the chair.
@@ -165,6 +212,9 @@ four packages: Development and Shipping, for the Jetson and Windows.
    git checkout main && git pull && git submodule update --init --recursive
    git tag v0.4.0 && git push origin v0.4.0
    ```
+
+   If the pull moved `Plugins/RammsRtps`, rebuild [the RTPS library](#the-rtps-library)
+   for both platforms before step 2.
 
 2. **Build all four** (the version stamp picks up the new tag). Each script writes to
    the same folder every time, so zip each package (step 3) before the next build of
