@@ -167,14 +167,16 @@ RAMMP_STREAM=1 ./rammpui-x.sh            # or: full screen without the desktop, 
 The Jetson needs a newer Vulkan loader, built once, and a little setup for the bare
 session. [Jetson](doc/jetson.md) has the steps.
 
-**From source**, with Unreal Engine 5.8 and Visual Studio 2022:
+**From source**, with Unreal Engine 5.8, Visual Studio 2022 and CMake:
 
 ```bash
 git clone --recurse-submodules git@github.com:rammp-org/rammp-ui.git
 ```
 
-Open `RammpUI.uproject`, let it build, and press **Play** on `Map_UI`. To see it with
-real data:
+Build the one library Unreal doesn't build itself, RammsRtps' RTPS library:
+`.\Plugins\RammsRtps\ThirdParty\build.ps1` (`build.sh` on macOS; see
+[Building](doc/building.md#the-rtps-library)). Then open `RammpUI.uproject`, let it
+build, and press **Play** on `Map_UI`. To see it with real data:
 
 ```bash
 pip install 'ramms-tools[bag] @ git+https://github.com/rammp-org/ramms-tools.git'
@@ -211,6 +213,7 @@ Most of RammpUI is in plugins, each a git submodule with its own repository:
 | **RammsControl** | The control-surface model: how a robot describes its controls and how any input drives them | [README](https://github.com/rammp-org/ramms-control#readme) |
 | **RammsAssets** | Meshes and materials: the RAMMP Gen 1 chair, the Gen3 arm, the gripper and cameras | [README](https://github.com/rammp-org/ramms-assets#readme) |
 | **CameraCapture** | Calibrated scene capture: intrinsics, RGB, depth and motion vectors | [README](https://github.com/finger563/unreal-camera-capture#readme) |
+| **RammsRtps** | Joins the robots' RTPS (DDS) network: a participant and components to publish, subscribe, serve and call, with the RAMMP message types. RammpUI doesn't join yet | [README](https://github.com/rammp-org/ramms-rtps#readme) |
 
 ## Related repositories
 
