@@ -13,7 +13,7 @@ public class RammpUI : ModuleRules
 	
 		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput", "Json" });
 
-		PrivateDependencyModuleNames.AddRange(new string[] { "EngineSettings", "RammsUI" }); // RammsUI: IRammsCameraZoom (RammpCameraZoom), URammsUserSettings (RammpOrbitPoint)
+		PrivateDependencyModuleNames.AddRange(new string[] { "EngineSettings", "RammsUI" }); // RammsUI: IRammsCameraZoom (RammpCameraZoom), IRammsVirtualViews (RammpVirtualViews), URammsUserSettings (RammpOrbitPoint)
 
 		// The UI streamer's link (RammpUIStreamLink): Slate's back buffer read back on the GPU
 		// (RammpUIStreamCapture), the pointer applied through Slate (RammpUIStreamInput), over a local socket.
