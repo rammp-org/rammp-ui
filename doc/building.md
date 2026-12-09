@@ -19,8 +19,10 @@ Running a package on the Jetson, and streaming its screen, is in [Jetson](jetson
   Unreal Engine › Library › 5.8 › Options › Target Platforms) and the matching
   [cross-compile toolchain](https://dev.epicgames.com/documentation/en-us/unreal-engine/linux-development-requirements-for-unreal-engine).
   Jetson packages are built on Windows; nothing is compiled on the Jetson.
-- **Visual Studio 2022**, with *Game development with C++* (or Rider). On macOS,
-  Xcode 15.2 or later instead.
+- **Visual Studio 2022 (17.14 or later) or Visual Studio 2026**, with *Game
+  development with C++* (or Rider). UE 5.8 builds with either, and the RTPS
+  library's script picks the toolset Unreal uses. On macOS, Xcode 15.2 or later
+  instead.
 - **CMake 3.24 or later and Ninja** (or make), for [the RTPS library](#the-rtps-library).
 - **Git**, with access to GitHub over SSH: the submodules' URLs are `git@github.com:…`
   (see [Getting the code](#getting-the-code) for HTTPS).
