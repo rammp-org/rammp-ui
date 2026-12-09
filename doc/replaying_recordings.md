@@ -54,7 +54,8 @@ detections cleared, the camera overlay closed and the joints restored.
 | The fisheyes, in **Ellipsoid** or **Plane** projection | `/fisheye_*/image_raw/compressed` with their `camera_info`. `--camera-mounts` gives poses that the bag's TF lacks. |
 
 The full walkthrough, every option and what each error means are in ramms-tools'
-[Running a bag through RammpUI, step by step](https://github.com/rammp-org/ramms-tools#running-a-bag-through-rammpui-step-by-step).
+[Replaying robot bags](https://github.com/rammp-org/ramms-tools/blob/main/docs/replaying-bags.md#running-a-bag-through-rammpui-step-by-step)
+guide.
 
 ## On the Jetson
 
@@ -79,6 +80,6 @@ ramms-ui-bridge-test camera open                         # the camera overlay
 ramms-ui-bridge-test events --follow                     # taps and button presses coming back
 ```
 
-`ramms-ui-bridge-test --help` lists every scenario. Its
-[README section](https://github.com/rammp-org/ramms-tools#ramms-ui-bridge-test--rammp-ui-bridge-interfaces)
-says what each one should look like.
+`ramms-ui-bridge-test --help` lists every scenario. ramms-tools'
+[Testing the bridge interfaces](https://github.com/rammp-org/ramms-tools/blob/main/docs/ui-bridge-test.md)
+guide says what each one should look like.
