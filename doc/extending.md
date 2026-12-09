@@ -271,3 +271,11 @@ a step fails, or the recording isn't finished, so a script can check a deploymen
   behaviour, and the comment is what stops someone undoing them.
 - **Docs:** when you change how something works or is used, update this folder or
   the plugin's README in the same PR.
+  - This folder is also published on the RAMMP docs site at `/rammp-ui/`
+    (rammp-org/rammp-org.github.io composes it from `main`, every six hours).
+    `doc/_meta.js` sets the sidebar's order and titles, so add a new page there.
+  - Link pages with relative `.md` links. A link that leaves `doc/` (the README, a
+    script) becomes a GitHub link on the site.
+  - Never link the site by its absolute URL from `doc/`, and never leave a relative
+    link that resolves to nothing. The site's link check fails on either, and that
+    stops the whole site from deploying.

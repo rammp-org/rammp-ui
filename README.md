@@ -167,7 +167,7 @@ RAMMP_STREAM=1 ./rammpui-x.sh            # or: full screen without the desktop, 
 The Jetson needs a newer Vulkan loader, built once, and a little setup for the bare
 session. [Jetson](doc/jetson.md) has the steps.
 
-**From source**, with Unreal Engine 5.8, Visual Studio 2022 and CMake:
+**From source**, with Unreal Engine 5.8, Visual Studio 2022 or 2026 and CMake:
 
 ```bash
 git clone --recurse-submodules git@github.com:rammp-org/rammp-ui.git
@@ -195,6 +195,9 @@ Jetson, and releases.
 | [Jetson](doc/jetson.md) | Installing a package, the Vulkan loader, the bare X session, streaming the UI to browsers, the device's frame cap and scalability, troubleshooting |
 | [Replaying robot recordings](doc/replaying_recordings.md) | `ramms-bag` and `ramms-ui-bridge-test`: working on the UI with real data at a desk, or on the Jetson |
 | [Extending](doc/extending.md) | Where code belongs, changing a plugin, adding settings, robot functions and cameras, reacting to the UI, testing, style |
+
+The guides are also published, with search, on the RAMMP docs site at
+<https://rammp-org.github.io/rammp-ui/>.
 
 The plugins document themselves in depth. [RammsUI's README](https://github.com/rammp-org/ramms-ui#readme)
 covers every widget, setting and projection; its
