@@ -1,8 +1,8 @@
 // RammpOrbitPoint.h
 //
-// Moves the 3D view's orbit point out in front of the wheelchair, by RammsUI's "Orbit point ahead of
-// the chair" setting (URammsUserSettings::OrbitPointAheadCM), so a drag turns the view around what
-// the arm is working on rather than around the chair.
+// Moves the 3D view's orbit point out in front of the wheelchair (or behind it), by RammsUI's "Orbit
+// point" setting (URammsUserSettings::OrbitPointAheadCM, negative behind), so a drag turns the view
+// around what the arm is working on rather than around the chair.
 //
 // The orbit camera is the OrbitCamera template's OrbitBlueprint, a child actor of BP_MobileViews on
 // the wheelchair (BP_MobileDisplay). It orbits its own OrbitPoint component, which it resets to its
@@ -38,7 +38,7 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Rammp|Orbit")
 	float EaseSpeed = 6.0f;
 
-	/** How far ahead of the chair the point is now, in cm (it eases to the setting). */
+	/** How far ahead of the chair the point is now, in cm, negative behind (it eases to the setting). */
 	UFUNCTION(BlueprintPure, Category = "Rammp|Orbit")
 	float GetCurrentAheadCM() const { return CurrentAheadCM; }
 
