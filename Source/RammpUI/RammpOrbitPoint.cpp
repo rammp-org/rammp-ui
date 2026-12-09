@@ -81,7 +81,8 @@ void URammpOrbitPointComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 
-	const float Target = FMath::Max(0.0f, URammsUserSettings::Get()->OrbitPointAheadCM);
+	// Negative: behind the chair.
+	const float Target = URammsUserSettings::Get()->OrbitPointAheadCM;
 	if (!bPlaced)
 	{
 		// The first frame: attached by now, so the root's relative location is where the point is at 0.
@@ -92,7 +93,7 @@ void URammpOrbitPointComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 		// Straight there, rather than gliding out from the chair at start.
 		CurrentAheadCM = Target;
 		bPlaced = true;
-		UE_LOG(LogRammpOrbit, Log, TEXT("Orbit point %.0f cm ahead of %s"), Target, *GetNameSafe(Chair(GetOwner())));
+		UE_LOG(LogRammpOrbit, Log, TEXT("Orbit point %.0f cm ahead of %s (negative: behind)"), Target, *GetNameSafe(Chair(GetOwner())));
 	}
 	else if (!FMath::IsNearlyEqual(CurrentAheadCM, Target, 0.05f))
 	{
