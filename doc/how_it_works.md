@@ -248,6 +248,12 @@ The selected object (`selected_instance_id`) is drawn in amber on every surface,
 the others are dimmed. A box can fade or disappear as its object goes unseen (**Keep
 boxes after last seen**).
 
+The 3D boxes are drawn like points of interest in a game: glowing corner brackets, sides
+that fade upward and a ring round the object's base. A new box locks on (its brackets
+close in), and the selected one pulses, with a light sweeping up through it, a ring
+pinging out from its base and a beam up from its top. RammsUI's README (**3D boxes as
+points of interest**) has the settings.
+
 ### Guidance zones
 
 An engine can show the user where to go in the 3D view: a **chair target** (the chair's outline where it should end up, with the way it should face), a **floor area** or a **3D box**. Each is placed relative to the chair, the room's map, or a detected object's 3D box. A zone can carry a label and a state colour: target blue, ok green, warning amber, avoid red. A chair target turns green by itself once the chair is within its tolerance.
