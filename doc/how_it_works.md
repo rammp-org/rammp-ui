@@ -79,6 +79,7 @@ The bridge calls functions on a `RammsBridgeReceiver` actor in `Map_UI`, through
 | `UpdatePanel` | The engine panel at the bottom (`RAMMS_Panel`): a title, a message, buttons and progress, as one JSON payload (rammp-ui-bridge `docs/NODE_INTERFACE.md` §5.2). The same payload again changes nothing. |
 | `UpdateDetectedObjects` | The detected objects: 2D boxes and POIs on camera images, 3D boxes and labels in the 3D view, and which one is selected. |
 | `OpenCameraFeed` / `CloseCameraFeed` | Opens or closes the camera overlay (the "portal"). |
+| `UpdateGuidanceZones` | Guidance zones sent on their own (`{"zones": [...]}`): places in the 3D view to show the user, such as where to park the chair. Zones can also come in a panel's JSON. See [Guidance zones](#guidance-zones). |
 | `UpdateWorldState` | Logged and otherwise ignored: no longer in the bridge's schema, kept so an older bridge's call doesn't fail. |
 
 What the operator does goes back the other way, as UI events:
@@ -246,6 +247,16 @@ RammsUI draws:
 The selected object (`selected_instance_id`) is drawn in amber on every surface, and
 the others are dimmed. A box can fade or disappear as its object goes unseen (**Keep
 boxes after last seen**).
+
+### Guidance zones
+
+An engine can show the user where to go in the 3D view: a **chair target** (the chair's outline where it should end up, with the way it should face), a **floor area** or a **3D box**. Each is placed relative to the chair, the room's map, or a detected object's 3D box. A zone can carry a label and a state colour: target blue, ok green, warning amber, avoid red. A chair target turns green by itself once the chair is within its tolerance.
+
+Zones come two ways, with the same JSON:
+- a `"zones"` list in the engine's panel JSON (`RequestUserInput` / `UpdateUserInputPanel`), which the bridge already passes through. The zones show while that panel is up.
+- `UpdateGuidanceZones` with `{"zones": [...]}`, for zones without a panel.
+
+RammsUI's README has the format (**Guidance zones**): frames, shapes, units and examples.
 
 **The depth sheet** (`ARammsDepthSheet`, a prototype) builds geometry from the depth
 stream instead of projecting onto it. At up to a few rebuilds a second it unprojects
