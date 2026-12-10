@@ -248,11 +248,16 @@ The selected object (`selected_instance_id`) is drawn in amber on every surface,
 the others are dimmed. A box can fade or disappear as its object goes unseen (**Keep
 boxes after last seen**).
 
-The 3D boxes are drawn like points of interest in a game: glowing corner brackets, sides
-that fade upward and a ring round the object's base. A new box locks on (its brackets
-close in), and the selected one pulses, with a light sweeping up through it, a ring
-pinging out from its base and a beam up from its top. RammsUI's README (**3D boxes as
-points of interest**) has the settings.
+The operator picks how the 3D boxes and the guidance zones look, each on its own
+(Settings › **Box style** and **Zone style**):
+- **Classic:** the filled box and flat zone outline from before.
+- **Clean** (the default): corner brackets, firm edges and a ring at each box's base; zones
+  with a soft floor glow and a solid outline. Nothing moves.
+- **Vivid:** like a game. Glowing brackets; a new box locks on, and the selected one pulses,
+  with a light sweeping up through it and a beam from its top. Zones get a wall of light,
+  corner beams, and rings and chevrons that move until the zone is reached.
+
+RammsUI's README (**3D boxes as points of interest**, **Guidance zones**) has the details.
 
 ### Guidance zones
 
@@ -264,7 +269,7 @@ Zones come two ways, with the same JSON:
 
 RammsUI's README has the format (**Guidance zones**): frames, shapes, units and examples. It also covers how zones look and the settings for that.
 
-Chair targets and floor areas are drawn like a game's objective zone: a glowing floor and outline, a light wall fading upward with beams at the corners, and rings rising up the wall until the zone is reached, plus chevrons off a chair target's front. Parts of an outline hidden behind the chair, an object or the map are drawn dashed and faint, so you can see what is behind something. The two materials this uses are in `/RammsUI/Materials`, which `DefaultGame.ini` always cooks.
+In the Clean and Vivid zone styles (above), parts of a zone's outline hidden behind the chair, an object or the map are drawn dashed and faint, so you can see what is behind something. The two materials this uses are in `/RammsUI/Materials`, which `DefaultGame.ini` always cooks.
 
 **The depth sheet** (`ARammsDepthSheet`, a prototype) builds geometry from the depth
 stream instead of projecting onto it. At up to a few rebuilds a second it unprojects
