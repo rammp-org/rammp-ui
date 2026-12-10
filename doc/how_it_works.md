@@ -248,6 +248,12 @@ The selected object (`selected_instance_id`) is drawn in amber on every surface,
 the others are dimmed. A box can fade or disappear as its object goes unseen (**Keep
 boxes after last seen**).
 
+The 3D boxes are drawn like points of interest in a game: glowing corner brackets, sides
+that fade upward and a ring round the object's base. A new box locks on (its brackets
+close in), and the selected one pulses, with a light sweeping up through it, a ring
+pinging out from its base and a beam up from its top. RammsUI's README (**3D boxes as
+points of interest**) has the settings.
+
 ### Guidance zones
 
 An engine can show the user where to go in the 3D view: a **chair target** (the chair's outline where it should end up, with the way it should face), a **floor area** or a **3D box**. Each is placed relative to the chair, the room's map, or a detected object's 3D box. A zone can carry a label and a state colour: target blue, ok green, warning amber, avoid red. A chair target turns green by itself once the chair is within its tolerance.
@@ -256,7 +262,9 @@ Zones come two ways, with the same JSON:
 - a `"zones"` list in the engine's panel JSON (`RequestUserInput` / `UpdateUserInputPanel`), which the bridge already passes through. The zones show while that panel is up.
 - `UpdateGuidanceZones` with `{"zones": [...]}`, for zones without a panel.
 
-RammsUI's README has the format (**Guidance zones**): frames, shapes, units and examples.
+RammsUI's README has the format (**Guidance zones**): frames, shapes, units and examples. It also covers how zones look and the settings for that.
+
+Chair targets and floor areas are drawn like a game's objective zone: a glowing floor and outline, a light wall fading upward with beams at the corners, and rings rising up the wall until the zone is reached, plus chevrons off a chair target's front. Parts of an outline hidden behind the chair, an object or the map are drawn dashed and faint, so you can see what is behind something. The two materials this uses are in `/RammsUI/Materials`, which `DefaultGame.ini` always cooks.
 
 **The depth sheet** (`ARammsDepthSheet`, a prototype) builds geometry from the depth
 stream instead of projecting onto it. At up to a few rebuilds a second it unprojects
