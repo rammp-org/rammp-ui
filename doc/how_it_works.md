@@ -256,7 +256,9 @@ Zones come two ways, with the same JSON:
 - a `"zones"` list in the engine's panel JSON (`RequestUserInput` / `UpdateUserInputPanel`), which the bridge already passes through. The zones show while that panel is up.
 - `UpdateGuidanceZones` with `{"zones": [...]}`, for zones without a panel.
 
-RammsUI's README has the format (**Guidance zones**): frames, shapes, units and examples.
+RammsUI's README has the format (**Guidance zones**): frames, shapes, units and examples. It also covers how zones look and the settings for that.
+
+Chair targets and floor areas are drawn like a game's objective zone: a glowing floor and outline, a light wall fading upward with beams at the corners, and rings rising up the wall until the zone is reached, plus chevrons off a chair target's front. Parts of an outline hidden behind the chair, an object or the map are drawn dashed and faint, so you can see what is behind something. The two materials this uses are in `/RammsUI/Materials`, which `DefaultGame.ini` always cooks.
 
 **The depth sheet** (`ARammsDepthSheet`, a prototype) builds geometry from the depth
 stream instead of projecting onto it. At up to a few rebuilds a second it unprojects
