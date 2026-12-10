@@ -259,6 +259,17 @@ The operator picks how the 3D boxes and the guidance zones look, each on its own
 
 RammsUI's README (**3D boxes as points of interest**, **Guidance zones**) has the details.
 
+**The robot's 3D map** (`ARammsMapMesh`: the mapper's mesh, sent over RMSS) can be drawn
+four ways (Settings › 3D view › **Map style**):
+- **Colour** (the default): as the camera saw it.
+- **Muted:** with most of the colour taken out (**Muted colour** sets how much stays), so
+  boxes and zones stand out.
+- **Flat:** one even colour, shaded: grey or a soft tint picked with **Flat colour** (a dot
+  shows it as you slide), and **Flat opacity** to see boxes, zones and the rest of the map
+  through its walls.
+- **Scan:** like a scan in a game, with its triangles drawn as glowing lines, height
+  contours, and a ring sweeping out from the chair.
+
 ### Guidance zones
 
 An engine can show the user where to go in the 3D view: a **chair target** (the chair's outline where it should end up, with the way it should face), a **floor area** or a **3D box**. Each is placed relative to the chair, the room's map, or a detected object's 3D box. A zone can carry a label and a state colour: target blue, ok green, warning amber, avoid red. A chair target turns green by itself once the chair is within its tolerance.
