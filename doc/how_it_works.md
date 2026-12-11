@@ -85,7 +85,9 @@ The bridge calls functions on a `RammsBridgeReceiver` actor in `Map_UI`, through
 What the operator does goes back the other way, as UI events:
 - `object_tapped`, with the object, the pixel tapped on a camera image, or nothing
   for a deselect;
-- button presses.
+- button presses;
+- `arm_control`, from the optional arm buttons: `home_arm` or `toggle_gripper`
+  (see [Arm controls](arm_controls.md)).
 
 The receiver's `UIEventsJson` property holds them with a sequence number. The bridge
 subscribes to it through the preset's WebSocket, and `PollUIEvents(SinceSequence)`
