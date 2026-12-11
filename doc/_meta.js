@@ -8,5 +8,6 @@ export default {
   building: 'Building and packaging',
   jetson: 'Jetson',
   replaying_recordings: 'Replaying robot recordings',
+  arm_controls: 'Arm controls',
   extending: 'Extending'
 }

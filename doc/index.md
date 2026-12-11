@@ -23,6 +23,7 @@ The robot drives RammpUI over Unreal's Remote Control API (HTTP 30010, WebSocket
 - [Building and packaging](building.md): prerequisites, cloning, the RTPS library, building in the editor and from the command line, packaging for Windows and the Jetson, the version, and releases.
 - [Jetson](jetson.md): installing a package, the Vulkan loader, the bare X session, streaming the UI to browsers, the frame cap and scalability, and troubleshooting.
 - [Replaying robot recordings](replaying_recordings.md): `ramms-bag` and `ramms-ui-bridge-test`, for working on the UI with real data at a desk or on the Jetson.
+- [Arm controls](arm_controls.md): the optional home and gripper buttons, and how the robot receives and handles their `arm_control` events.
 - [Extending](extending.md): where code belongs, changing a plugin, adding settings, robot functions and cameras, reacting to the UI, testing and style.
 
 ## Source
