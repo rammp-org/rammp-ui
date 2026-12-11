@@ -13,7 +13,7 @@ Two optional buttons at the bottom of the 3D view let the operator ask the robot
 
 The buttons are **off by default**. To turn them on:
 - **In the UI:** open Settings (the gear) and turn on **Robot arm › Arm controls**. The setting is saved.
-- **Without the UI** (on the Jetson, say): put the following in `~/.config/Epic/RammpUI/Saved/Config/LinuxArm64/GameUserSettings.ini` before starting the UI. On Windows the file is `RammpUI\Saved\Config\Windows\GameUserSettings.ini`.
+- **Without the UI** (on the Jetson, say): with the UI closed, put the following in `~/.config/Epic/RammpUI/Saved/Config/LinuxArm64/GameUserSettings.ini`, then start the UI. On Windows the file is `RammpUI\Saved\Config\Windows\GameUserSettings.ini`. Don't edit it while the UI is running: the UI rewrites the file when it quits, which would drop your change.
 
   ```ini
   [/Script/RammsUI.RammsUserSettings]
